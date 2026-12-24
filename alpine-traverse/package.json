@@ -1,0 +1,22 @@
+{
+  "name": "alpine-traverse",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host --port 4173",
+    "test": "node tools/simtests.mjs",
+    "make-replay": "node tools/make-replay.mjs",
+    "capture": "node tools/capture.mjs",
+    "perf": "node tools/perf.mjs"
+  },
+  "dependencies": {
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "vite": "^7.1.0"
+  },
+  "description": "First-person alpine ridge traverse: a short playable stretch of high ridge, built to read as helmet-camera footage."
+}

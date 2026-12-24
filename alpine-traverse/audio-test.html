@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Alpine Traverse — audio bench</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 760px; background: #14171a; color: #dfe4e8; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  p { margin: 0 0 14px; color: #98a2ab; }
+  fieldset { border: 1px solid #333a41; margin: 0 0 14px; padding: 10px 12px; }
+  legend { color: #98a2ab; padding: 0 6px; }
+  button { font: inherit; margin: 3px 4px 3px 0; padding: 5px 10px; background: #252b31; color: inherit; border: 1px solid #3d464e; border-radius: 4px; cursor: pointer; }
+  button:hover { background: #2f373e; }
+  label { display: inline-block; margin-right: 18px; }
+  input[type=range] { width: 150px; vertical-align: middle; }
+  pre { color: #98a2ab; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Audio bench</h1>
+<p>Everything here is synthesised live by <code>src/audio/audio.js</code>. Nothing plays until you press a button.</p>
+
+<fieldset><legend>Scenes</legend>
+  <button data-scene="full">Scripted scene (24 s)</button>
+  <button data-scene="walk">Walk (30 s)</button>
+  <button id="stop">Stop scene</button>
+  <button id="mute">Mute</button>
+</fieldset>
+
+<fieldset><legend>State</legend>
+  <label>wind <input type="range" id="wind" min="0" max="1" step="0.01" value="1"></label>
+  <label>exertion <input type="range" id="exertion" min="0" max="1" step="0.01" value="0.15"></label>
+  <label>sliding <input type="range" id="sliding" min="0" max="1" step="0.01" value="0"></label>
+  <label>tense <input type="range" id="tense" min="0" max="1" step="0.01" value="0"></label>
+  <label>fade <input type="range" id="fade" min="0" max="1" step="0.01" value="0"></label>
+</fieldset>
+
+<fieldset><legend>Contacts</legend>
+  <button data-ev='{"type":"foot","side":-1,"comp":0,"rock":0,"len":0.55}'>foot, fresh snow</button>
+  <button data-ev='{"type":"foot","side":1,"comp":1,"rock":0,"len":0.5}'>foot, old print</button>
+  <button data-ev='{"type":"foot","side":-1,"comp":0.2,"rock":0.9,"len":0.5}'>foot, rock</button>
+  <button data-ev='{"type":"foot","side":1,"comp":0,"rock":0,"len":0.2,"kick":true}'>foot, kick</button><br>
+  <button data-ev='{"type":"axePlant","depth":0.1}'>axe plant</button>
+  <button data-ev='{"type":"axePlant","depth":0.22}'>axe plant, deep</button>
+  <button data-ev='{"type":"axeWithdraw"}'>axe withdraw</button>
+  <button data-ev='{"type":"scrape","intensity":0.8}'>scrape</button>
+  <button data-ev='{"type":"strain"}'>strain</button><br>
+  <button data-ev='{"type":"slip"}'>slip</button>
+  <button data-ev='{"type":"arrest","speed":4}'>arrest</button>
+  <button data-ev='{"type":"recovered"}'>recovered</button>
+  <button data-ev='{"type":"fall"}'>fall</button>
+  <button data-ev='{"type":"reset"}'>reset</button>
+  <button data-ev='{"type":"complete"}'>complete</button>
+</fieldset>
+<pre id="out"></pre>
+
+<script type="module">
+import { AudioEngine } from '/src/audio/audio.js';
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const ramp = (t, t0, t1, a, b) => lerp(a, b, clamp((t - t0) / (t1 - t0), 0, 1));
+
+// ---- scripted timelines -------------------------------------------------------------------
+
+function movingFrom(ev) {
+  const steps = ev.filter((x) => x.e.type === 'foot').map((x) => x.t);
+  return (t) => steps.some((s) => t >= s - 0.5 && t < s);
+}
+
+const SCRIPTS = {
+  // Everything once: wind 1 -> 0.3 -> 1, exertion rising, steps, axe, scrape, slip/arrest, fall/reset.
+  full() {
+    const ev = [], comps = [0, 0.15, 0.9, 0.4, 1, 0.05, 0.7, 0.25, 0.95, 0, 0.5, 0.1, 0.85, 0.3, 0.6, 0, 1, 0.2];
+    let side = -1, i = 0;
+    for (let t = 1.0; t < 15.6; t += 0.85, i++, side = -side) {
+      ev.push({ t, e: { type: 'foot', side, comp: comps[i % comps.length], rock: i === 9 ? 0.85 : 0, len: 0.45 + 0.05 * ((i * 7) % 5), kick: i === 13 } });
+    }
+    ev.push({ t: 3.42, e: { type: 'axePlant', depth: 0.1 } }, { t: 4.7, e: { type: 'axeWithdraw' } });
+    ev.push({ t: 9.62, e: { type: 'axePlant', depth: 0.2 } }, { t: 10.9, e: { type: 'axeWithdraw' } });
+    ev.push({ t: 6.3, e: { type: 'strain' } }, { t: 12.35, e: { type: 'scrape', intensity: 0.8 } });
+    ev.push({ t: 16.0, e: { type: 'slip' } }, { t: 17.2, e: { type: 'arrest', speed: 4 } }, { t: 18.1, e: { type: 'recovered' } });
+    ev.push({ t: 18.7, e: { type: 'foot', side: -1, comp: 0, rock: 0, len: 0.2, kick: true } }, { t: 19.55, e: { type: 'foot', side: 1, comp: 0.1, rock: 0, len: 0.5 } });
+    ev.push({ t: 20.5, e: { type: 'fall' } }, { t: 21.2, e: { type: 'reset' } });
+    ev.push({ t: 22.4, e: { type: 'foot', side: -1, comp: 0.3, rock: 0, len: 0.5 } }, { t: 23.25, e: { type: 'foot', side: 1, comp: 0.1, rock: 0, len: 0.55 } });
+    const moving = movingFrom(ev);
+    return {
+      dur: 24, ev,
+      state: (t) => ({
+        wind: t < 13 ? ramp(t, 7, 8.2, 1, 0.3) : ramp(t, 13, 14.2, 0.3, 1),
+        exertion: t < 16 ? clamp(0.15 + 0.75 * t / 12, 0, 0.9) : 0.6,
+        sliding: t >= 16 && t < 17.2 ? Math.min(1, (t - 16) / 0.8) : 0,
+        tense: t >= 5.8 && t < 6.8 ? 0.9 : 0,
+        fade: t < 20.5 ? 0 : t < 21.2 ? ramp(t, 20.5, 20.8, 0, 1) : ramp(t, 21.2, 21.65, 1, 0),
+        moving: moving(t),
+      }),
+    };
+  },
+  // Plain walking on the open crest, like the film: for comparing spectrum and loudness.
+  walk() {
+    const ev = [];
+    let side = -1, i = 0, t = 0.5;
+    const comps = [0.1, 0.5, 0, 0.8, 0.3, 0.15, 0.6, 0, 0.4, 0.9, 0.2];
+    while (t < 26) {
+      ev.push({ t, e: { type: 'foot', side, comp: comps[i % comps.length], rock: 0, len: 0.5 + 0.03 * ((i * 5) % 4) } });
+      if (i % 3 === 1) ev.push({ t: t + 0.33, e: { type: 'axePlant', depth: 0.1 } }, { t: t + 1.45, e: { type: 'axeWithdraw' } });
+      t += 0.85 + 0.06 * Math.sin(i * 2.4); i++; side = -side;
+    }
+    ev.push({ t: 26.6, e: { type: 'complete' } });
+    const moving = movingFrom(ev);
+    return { dur: 30, ev, state: (t) => ({ wind: 1, exertion: clamp(0.3 + 0.3 * t / 20, 0, 0.6), sliding: 0, tense: 0, fade: 0, moving: moving(t) }) };
+  },
+  // Wind exposure A/B for level and tone measurements.
+  windAB() {
+    return { dur: 60, ev: [], state: (t) => ({ wind: t < 20 ? 1 : t < 40 ? 0.3 : 1, exertion: 0.3, sliding: 0, tense: 0, fade: 0, moving: false }) };
+  },
+  // A fall with no screen fade, to see the engine's own swell and duck.
+  fall() {
+    const foot = (t, side) => ({ t, e: { type: 'foot', side, comp: 0.1, rock: 0, len: 0.5 } });
+    return {
+      dur: 9, ev: [foot(1.0, -1), foot(1.85, 1), { t: 3.0, e: { type: 'fall' } }, foot(4.0, -1), { t: 5.0, e: { type: 'reset' } }, foot(6.5, 1), foot(7.35, -1)],
+      state: () => ({ wind: 1, exertion: 0.6, sliding: 0, tense: 0, fade: 0, moving: false }),
+    };
+  },
+  // Everything loud at once, to lean on the limiter.
+  stress() {
+    const ev = [];
+    for (const t of [1.0, 1.02, 2.0, 2.5, 2.52]) {
+      for (let k = 0; k < 4; k++) ev.push({ t, e: { type: 'foot', side: k % 2 ? 1 : -1, comp: 0, rock: 0.9, len: 0.7, kick: true } });
+      ev.push({ t, e: { type: 'scrape', intensity: 1 } }, { t, e: { type: 'arrest', speed: 9 } }, { t, e: { type: 'axePlant', depth: 0.3 } });
+    }
+    ev.push({ t: 1.5, e: { type: 'slip' } });
+    return { dur: 4, ev, state: (t) => ({ wind: 1, exertion: 1, sliding: t > 1.5 && t < 3 ? 1 : 0, tense: 1, fade: 0, moving: true }) };
+  },
+  // A long stretch of open-crest wind, to look for repetition in the gusts.
+  windLong() {
+    return { dur: 90, ev: [], state: () => ({ wind: 1, exertion: 0.3, sliding: 0, tense: 0, fade: 0, moving: false }) };
+  },
+  // Breathing at rest, then working.
+  breathAB() {
+    return { dur: 120, ev: [], state: (t) => ({ wind: 1, exertion: t < 60 ? 0.12 : 1, sliding: 0, tense: 0, fade: 0, moving: false }) };
+  },
+  // Nothing happening: for the manual-clock path.
+  idle() {
+    return { dur: 6, ev: [{ t: 1.5, e: { type: 'foot', side: 1, comp: 0.1, rock: 0, len: 0.5 } }, { t: 3.0, e: { type: 'axePlant', depth: 0.15 } }], state: () => ({ wind: 1, exertion: 0.5, sliding: 0, tense: 0, fade: 0, moving: false }) };
+  },
+};
+
+function b64(f) {
+  const u8 = new Uint8Array(f.buffer, f.byteOffset, f.byteLength);
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+// ---- offline render (used by tools/audio-test.mjs) -----------------------------------------
+
+window.renderOffline = async ({ script = 'full', mix, manual = false, sampleRate = 44100, volume = 1 } = {}) => {
+  const sc = SCRIPTS[script](), step = 1 / 60;
+  const ctx = new OfflineAudioContext(2, Math.ceil(sc.dur * sampleRate), sampleRate);
+  const eng = new AudioEngine({ context: ctx, mix, volume, manualClock: manual, debug: true });
+  await eng.start();
+  const ev = sc.ev.slice().sort((a, b) => a.t - b.t);
+  let ei = 0, maxVoices = 0;
+  const tick = (t) => {
+    while (ei < ev.length && ev[ei].t <= t) eng.event(ev[ei++].e);
+    eng.update(step, sc.state(t));
+    maxVoices = Math.max(maxVoices, eng.activeVoices);
+  };
+  if (manual) {
+    for (let t = 0; t < sc.dur; t += step) tick(t);
+  } else {
+    for (let k = 1; k * step < sc.dur; k++) ctx.suspend(k * step).then(() => { tick(ctx.currentTime); ctx.resume(); });
+    tick(0);
+  }
+  const t0 = performance.now();
+  const buf = await ctx.startRendering();
+  return {
+    sampleRate, length: buf.length, renderMs: performance.now() - t0, maxVoices, running: eng.running,
+    events: ev.map((x) => ({ t: x.t, ...x.e })), breaths: eng.debugLog,
+    L: b64(buf.getChannelData(0)), R: b64(buf.getChannelData(1)),
+  };
+};
+
+// A single contact sound straight out of the synth, for spectral checks.
+window.renderShot = async (type, arg, sampleRate = 44100) => {
+  const eng = new AudioEngine({ context: new OfflineAudioContext(1, 128, sampleRate) });
+  await eng.start();
+  const S = eng._synth, n = S[type](arg);
+  return { sampleRate, n, rawPeak: S.rawPeak, data: b64(S.out.slice(0, n)) };
+};
+
+// ---- real-time check and human audition ----------------------------------------------------
+
+let engine = null, scene = null, sceneT0 = 0, sceneI = 0, last = performance.now();
+const ui = (id) => document.getElementById(id);
+const uiState = () => ({ wind: +ui('wind').value, exertion: +ui('exertion').value, sliding: +ui('sliding').value, tense: +ui('tense').value, fade: +ui('fade').value, moving: false });
+
+async function ensure() {
+  if (!engine) engine = new AudioEngine({ debug: true });
+  await engine.start();
+  return engine;
+}
+
+function frame() {
+  const now = performance.now(), dt = (now - last) / 1000;
+  last = now;
+  if (engine) {
+    let st = uiState();
+    if (scene) {
+      const t = (now - sceneT0) / 1000;
+      while (sceneI < scene.ev.length && scene.ev[sceneI].t <= t) engine.event(scene.ev[sceneI++].e);
+      st = scene.state(t);
+      if (t > scene.dur) scene = null;
+    }
+    engine.update(dt, st);
+    ui('out').textContent = `context: ${engine.ctx ? engine.ctx.state : 'none'}   voices: ${engine.activeVoices}   ${scene ? 'scene ' + ((now - sceneT0) / 1000).toFixed(1) + ' s' : ''}`;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function playScene(name) {
+  const sc = SCRIPTS[name]();
+  sc.ev.sort((a, b) => a.t - b.t);
+  engine.event({ type: 'reset' });
+  scene = sc; sceneT0 = performance.now(); sceneI = 0;
+}
+
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  await ensure();
+  if (b.dataset.scene) playScene(b.dataset.scene);
+  else if (b.dataset.ev) engine.event(JSON.parse(b.dataset.ev));
+  else if (b.id === 'stop') { scene = null; engine.event({ type: 'reset' }); }
+  else if (b.id === 'mute') { engine.setMuted(!engine.muted); b.textContent = engine.muted ? 'Unmute' : 'Mute'; }
+});
+
+// Drive a live AudioContext for `seconds`, tapping the output, and report what happened.
+window.realtimeTest = async (seconds = 5) => {
+  const eng = new AudioEngine({ debug: true });
+  const before = { hasContext: !!eng.ctx, running: eng.running };
+  eng.update(0.016, { wind: 1 });                 // must be harmless before start()
+  eng.event({ type: 'foot', side: 1, comp: 0 });
+  const started = await eng.start();
+  await eng.start();                              // idempotent
+  const ctx = eng.ctx, an = ctx.createAnalyser();
+  an.fftSize = 2048;
+  eng._mute.connect(an);
+  const sc = SCRIPTS.full(), ev = sc.ev.slice().sort((a, b) => a.t - b.t);
+  // Compress the scripted scene so every event type fires inside the window.
+  const scale = sc.dur / seconds, td = new Float32Array(an.fftSize);
+  let i = 0, maxVoices = 0, peak = 0, frames = 0, cost = 0, lastT = performance.now();
+  const rms = [];
+  const t0 = performance.now();
+  await new Promise((done) => {
+    const loop = () => {
+      const now = performance.now(), t = (now - t0) / 1000, dt = (now - lastT) / 1000;
+      lastT = now;
+      const c0 = performance.now();
+      while (i < ev.length && ev[i].t <= t * scale) eng.event(ev[i++].e);
+      eng.update(dt, sc.state(t * scale));
+      cost += performance.now() - c0; frames++;
+      maxVoices = Math.max(maxVoices, eng.activeVoices);
+      an.getFloatTimeDomainData(td);
+      let s = 0;
+      for (const v of td) { s += v * v; peak = Math.max(peak, Math.abs(v)); }
+      rms.push(Math.sqrt(s / td.length));
+      if (t < seconds) requestAnimationFrame(loop); else done();
+    };
+    loop();
+  });
+  eng.event({ type: 'reset' });
+  // Cost of update() alone.
+  const N = 20000, u0 = performance.now();
+  for (let k = 0; k < N; k++) eng.update(1 / 60, { wind: 1, exertion: 0.5, sliding: 0, tense: 0, fade: 0, moving: false });
+  const updateMicros = ((performance.now() - u0) / N) * 1000;
+  await new Promise((r) => setTimeout(r, 1500));
+  const endVoices = eng.activeVoices;
+  eng.setMuted(true);
+  await new Promise((r) => setTimeout(r, 200));
+  an.getFloatTimeDomainData(td);
+  let ms = 0;
+  for (const v of td) ms = Math.max(ms, Math.abs(v));
+  const res = {
+    before, started, state: ctx.state, running: eng.running, sampleRate: ctx.sampleRate, baseLatency: ctx.baseLatency,
+    frames, eventsFired: i, frameCostMs: cost / frames, updateMicros, maxVoices, endVoices, breaths: eng.debugLog.length,
+    peak, meanRms: rms.reduce((a, b) => a + b, 0) / rms.length, silentFrames: rms.filter((v) => v < 1e-5).length, mutedPeak: ms,
+  };
+  eng.dispose();
+  res.disposed = eng.ctx === null;
+  return res;
+};
+</script>
+</body>
+</html>

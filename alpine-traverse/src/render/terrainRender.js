@@ -1,0 +1,565 @@
+// Terrain rendering.
+//  - Clip levels 0..4: player-centred grids (1, 2, 4, 8, 16 cm cells) displaced on
+//    the GPU from the baked height lattice plus the snow imprint texture. Each
+//    level morphs to the next at its edge, so there are no cracks.
+//  - Static rings 5..14: CPU-built nested grids out to ~20 km with baked
+//    long-range sun visibility.
+import * as THREE from 'three';
+import { NEAR, macroHeight, lastGlacier, snowBias } from '../sim/terrain.js';
+import { IMP } from '../sim/imprints.js';
+import { COMMON, SURFACE } from './glsl.js';
+
+export const CLIP_LEVELS = 5;
+
+const VERT_HEAD = /* glsl */ `
+uniform highp sampler2D uHeight;
+uniform highp sampler2D uImprint;
+uniform vec4 uNearRect;   // x0, z0, cell, -
+uniform vec2 uNearSize;   // lattice points
+uniform vec4 uImpRect;    // x0, z0, 1/width, 1/depth
+uniform vec4 uLevel;      // centre x, centre z, cell, level index
+uniform float uHalf;
+uniform vec4 uInner;      // bounds of the next finer level
+varying vec3 vWorld;
+
+float baseH(vec2 w) {
+  vec2 g = clamp((w - uNearRect.xy) / uNearRect.z, vec2(0.), uNearSize - 1.001);
+  vec2 i = floor(g), f = g - i;
+  ivec2 ii = ivec2(i);
+  float a = texelFetch(uHeight, ii, 0).r, b = texelFetch(uHeight, ii + ivec2(1, 0), 0).r;
+  float c = texelFetch(uHeight, ii + ivec2(0, 1), 0).r, d = texelFetch(uHeight, ii + ivec2(1, 1), 0).r;
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float levelH(vec2 w, float lod) {
+  float h = baseH(w);
+  if (lod < 4.5) {
+    vec2 uv = (w - uImpRect.xy) * uImpRect.zw;
+    if (all(greaterThan(uv, vec2(.002))) && all(lessThan(uv, vec2(.998)))) h += textureLod(uImprint, uv, lod).r;
+  }
+  return h;
+}
+vec3 clipPosition() {
+  vec2 g = position.xz;
+  vec2 w = uLevel.xy + g * uLevel.z;
+  float m = smoothstep(.78, .94, max(abs(g.x), abs(g.y)) / uHalf);
+  float h = levelH(w, uLevel.w);
+  if (m > 0.) {
+    vec2 odd = mod(g, 2.);
+    vec2 o = odd * uLevel.z;
+    float hc = odd.x + odd.y > .5
+      ? .5 * (levelH(w - o, uLevel.w + 1.) + levelH(w + o, uLevel.w + 1.))
+      : levelH(w, uLevel.w + 1.);
+    h = mix(h, hc, m);
+  }
+  return vec3(w.x, h, w.y);
+}
+bool insideInner(vec2 w, float pad) {
+  return all(greaterThan(w, uInner.xy + pad)) && all(lessThan(w, uInner.zw - pad));
+}
+`;
+
+const VERT_CLIP = /* glsl */ `
+${VERT_HEAD}
+void main() {
+  vec3 wp = clipPosition();
+  vWorld = wp;
+  gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.);
+  if (insideInner(wp.xz, uLevel.z * 1.6)) gl_Position = vec4(2., 2., 2., 1.);
+}
+`;
+
+const VERT_STATIC = /* glsl */ `
+attribute float aSun;
+attribute vec2 aAux;
+varying vec3 vWorld;
+varying vec3 vNormal;
+varying float vSun;
+varying vec2 vAux;
+void main() {
+  vWorld = position;
+  vNormal = normal;
+  vSun = aSun;
+  vAux = aAux;
+  gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);
+}
+`;
+
+const FRAG_DEPTH = /* glsl */ `
+uniform vec4 uInner;
+varying vec3 vWorld;
+void main() {
+  if (all(greaterThan(vWorld.xz, uInner.xy + .01)) && all(lessThan(vWorld.xz, uInner.zw - .01))) discard;
+  gl_FragColor = vec4(1.);
+}
+`;
+
+const FRAG = /* glsl */ `
+${COMMON}
+${SURFACE}
+uniform vec4 uInner;
+uniform float uPx;        // radians per pixel
+uniform float uFade;
+varying vec3 vWorld;
+#ifdef NEARTEX
+uniform sampler2D uSlope;
+uniform highp sampler2D uImprint;
+uniform vec4 uNearRect;
+uniform vec2 uNearSize;
+uniform vec4 uImpRect;
+#else
+varying vec3 vNormal;
+varying float vSun;
+varying vec2 vAux;
+#endif
+
+void main() {
+  if (all(greaterThan(vWorld.xz, uInner.xy + uInner.w * 0. + .004)) && all(lessThan(vWorld.xz, uInner.zw - .004))) discard;
+  vec3 wp = vWorld;
+  vec3 toCam = cameraPosition - wp;
+  float dist = length(toCam);
+  vec3 V = toCam / dist;
+  float px = dist * uPx; // world size of a pixel
+  Surf s;
+  s.soft = .62;
+  float sh = 1.;
+
+#ifdef NEARTEX
+  vec2 nuv = ((wp.xz - uNearRect.xy) / uNearRect.z + .5) / uNearSize;
+  vec4 sl = texture(uSlope, nuv);
+  vec2 slope = sl.xy;
+  float rockAmt = sl.z;
+  float ih = 0., im = 0., cav = 1.;
+  vec2 iuv = (wp.xz - uImpRect.xy) * uImpRect.zw;
+  if (all(greaterThan(iuv, vec2(.003))) && all(lessThan(iuv, vec2(.997)))) {
+    float lod = clamp(log2(px / .01) + .3, 0., 7.);
+    float e = .01 * exp2(lod);
+    vec2 ex = vec2(e * uImpRect.z, 0.), ez = vec2(0., e * uImpRect.w);
+    vec2 c = textureLod(uImprint, iuv, lod).rg;
+    ih = c.r; im = c.g;
+    float hx = textureLod(uImprint, iuv + ex, lod).r - textureLod(uImprint, iuv - ex, lod).r;
+    float hz = textureLod(uImprint, iuv + ez, lod).r - textureLod(uImprint, iuv - ez, lod).r;
+    slope += vec2(hx, hz) / (2. * e);
+    float wide = textureLod(uImprint, iuv, lod + 3.2).r;
+    cav = clamp(1. + (ih - wide) * 5.5, .5, 1.12);
+  }
+  vec2 p = wp.xz;
+  float fGrain = smoothstep(.012, .0025, px);
+  float fRip = smoothstep(.09, .012, px);
+  float fMid = smoothstep(.9, .12, px);
+  float snowHere = 1. - rockAmt;
+  // Wind ripples on untouched snow, clumps where it is churned, grain up close.
+  vec2 micro = vec2(0.);
+  vec2 wr = vec2(dot(p, vec2(.8, -.6)), dot(p, vec2(.6, .8)));
+  vec3 r1 = vnoised(wr * vec2(7., 34.) + 3.1);
+  vec2 g1 = r1.yz * vec2(7., 34.);
+  micro += vec2(.8 * g1.x + .6 * g1.y, -.6 * g1.x + .8 * g1.y) * .0050 * fRip * (1. - im);
+  // Wind crust: shallow plates a few centimetres across.
+  vec3 cr = vnoised(p * 23. + r1.x * 2.);
+  micro += cr.yz * 23. * .0026 * fRip;
+  vec3 cr2 = vnoised(p * 61. + 4.);
+  micro += cr2.yz * 61. * .0011 * fGrain;
+  vec3 r2 = vnoised(wr * vec2(2.1, 9.) + 11.);
+  vec2 g2 = r2.yz * vec2(2.1, 9.);
+  micro += vec2(.8 * g2.x + .6 * g2.y, -.6 * g2.x + .8 * g2.y) * .011 * fMid * (1. - im);
+  vec3 c1 = vnoised(p * 46. + 7.);
+  micro += c1.yz * 46. * .0045 * im * fRip;
+  vec3 c2 = vnoised(p * 120. + 2.);
+  micro += c2.yz * 120. * .0012 * (im * .8 + .2) * fGrain;
+  vec3 gr = vnoised(p * 260.);
+  micro += gr.yz * 260. * .00042 * fGrain;
+  slope += micro * snowHere;
+  vec3 N = normalize(vec3(-slope.x, 1., -slope.y));
+
+  // Scoured layering that follows the surface contours.
+  float lay = sin((wp.y + .012 * r2.x) * 260.);
+  vec3 snowAlb = vec3(.900, .915, .940);
+  snowAlb *= 1. - .028 * smoothstep(.55, 1., lay) * fRip * (1. - im);
+  snowAlb = mix(snowAlb, vec3(.800, .850, .915), im * .55);
+  // Crushed, glazed ice on the floor of deep prints reads blue-green.
+  float deep = smoothstep(-.07, -.19, ih) * im;
+  snowAlb = mix(snowAlb, vec3(.50, .70, .78), deep * (.35 + .4 * c1.x));
+  s.gloss = mix(.2, .62, deep) + .12 * im;
+  s.snow = 1.;
+  s.spark = glints(wp, N, V, px) * fGrain * (1. - deep * .5);
+  s.ao = cav * sl.w;
+  s.alb = snowAlb;
+  if (rockAmt > .01) {
+    float crack, tread;
+    vec3 ra = rockAlbedo(wp, 1., crack, tread);
+    vec3 rn = vec3(vnoise3(wp * 9.) - .5, 0., vnoise3(wp * 9. + 31.) - .5);
+    vec3 Nr = normalize(N + rn * .55 * smoothstep(.6, .05, px));
+    // Snow lodges on ledges.
+    float ledge = smoothstep(.80, .93, Nr.y) * smoothstep(.35, .6, vnoise(p * 3.1) + tread * .35);
+    float rk = rockAmt * (1. - ledge);
+    s.alb = mix(s.alb, ra, rk);
+    s.N = normalize(mix(N, Nr, rk));
+    s.gloss = mix(s.gloss, .12, rk);
+    s.snow = 1. - rk;
+    s.spark *= 1. - rk;
+    s.ao *= 1. - .5 * crack * rk;
+  } else {
+    s.N = N;
+  }
+  float ndl = dot(s.N, uSunDir);
+  sh = ndl > -.05 ? sunShadow(wp + s.N * .004, uShBias.x, uShBias.y) : 0.;
+#else
+  vec3 N = normalize(vNormal);
+  float n2 = fbm(wp.xz / 11. + 5.);
+  float big = fbm(wp.xz / 420. + 2.3);
+  float rough = (1. - vAux.x) * (1. - vAux.y);
+  float rh;
+  vec2 rgc;
+  vec2 rg = reliefGrad(wp.xz, px, rh, rgc);
+  vec2 ms0 = -N.xz / max(N.y, .05);
+  vec2 ms = ms0 + rg * .42 * rough;
+  N = normalize(vec3(-ms.x, 1., -ms.y));
+  // Rock where the broad shape is steep; fine relief only breaks the edge up.
+  vec2 mc = ms0 + rgc * .5 * rough;
+  float slopeC = 1. - inversesqrt(1. + dot(mc, mc));
+  float slopeM = mix(slopeC, 1. - N.y, clamp(1.15 - px * .25, .3, .9));
+  float crack, tread;
+  vec3 ra = rockAlbedo(wp, 14., crack, tread);
+  float rockF = smoothstep(.10, .18, slopeM + (big - .47) * .14 - vAux.y * .7);
+  float lf = smoothstep(7., 2.5, px);
+  float patchy = smoothstep(.46, .66, vnoise3(wp / 9.) + (n2 - .5) * .5);
+  float shelf = patchy * .55 * lf * smoothstep(.70, .30, slopeM);
+  float rk = rockF * (1. - shelf) * (1. - vAux.x);
+  float fDet = smoothstep(60., 6., px);
+  vec3 snowAlb = vec3(.900, .915, .940) * (.96 + .08 * n2);
+  // Glacier: blue-grey ice, crevasse fields and moraine stripes.
+  float gl = vAux.x;
+  if (gl > .01) {
+    vec2 q = wp.xz;
+    float cre = smoothstep(.80, .93, vnoise(vec2(q.x / 13., q.y / 140.) + 2. * fbm(q / 260.))) * smoothstep(.45, .7, fbm(q / 420. + 3.));
+    float mor = smoothstep(.72, .9, vnoise(vec2(q.x / 900., q.y / 55.) + fbm(q / 500.)));
+    vec3 ice = mix(vec3(.80, .86, .93), vec3(.30, .42, .55), cre * .7);
+    ice = mix(ice, vec3(.25, .23, .22), mor * .45);
+    snowAlb = mix(snowAlb, ice, gl);
+  }
+  s.alb = mix(snowAlb, ra, rk);
+  s.N = N;
+  s.gloss = mix(.2, .1, rk);
+  s.snow = 1. - rk;
+  s.soft = .25;
+  s.spark = 0.;
+  s.ao = (1. - .45 * crack * rk * fDet) * clamp(.72 + .5 * rh, .45, 1.1);
+  sh = vSun;
+#endif
+
+  vec3 col = shade(s, V, sh);
+  col = applyHaze(col, wp, cameraPosition);
+  gl_FragColor = vec4(finish(col) * uFade, 1.);
+}
+`;
+
+function gridGeometry(n) {
+  const half = n / 2, w = n + 1;
+  const pos = new Float32Array(w * w * 3);
+  for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) { const k = (j * w + i) * 3; pos[k] = i - half; pos[k + 1] = 0; pos[k + 2] = j - half; }
+  const idx = new Uint32Array(n * n * 6);
+  let q = 0;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const a = j * w + i, b = a + 1, c = a + w, d = c + 1;
+    // Diagonal a-d; front faces point up.
+    idx[q++] = a; idx[q++] = c; idx[q++] = d; idx[q++] = a; idx[q++] = d; idx[q++] = b;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e9);
+  return g;
+}
+
+export class TerrainRender {
+  constructor(world, shared, opts = {}) {
+    this.world = world;
+    this.shared = shared;
+    this.N = opts.clipN ?? 192;
+    this.staticN = opts.staticN ?? 256;
+    const T = world.terrain;
+
+    // --- baked near lattice as textures
+    this.heightTex = new THREE.DataTexture(T.h, NEAR.nx, NEAR.nz, THREE.RedFormat, THREE.FloatType);
+    this.heightTex.minFilter = this.heightTex.magFilter = THREE.NearestFilter;
+    this.heightTex.needsUpdate = true;
+    const sl = new Float32Array(NEAR.nx * NEAR.nz * 4);
+    for (let i = 0, n = NEAR.nx * NEAR.nz; i < n; i++) { sl[i * 4] = T.sx[i]; sl[i * 4 + 1] = T.sz[i]; sl[i * 4 + 2] = T.rock[i]; sl[i * 4 + 3] = 1; }
+    // Sky occlusion from local concavity, measured against the tangent plane
+    // so that plain slopes stay unoccluded.
+    {
+      const nx = NEAR.nx, nz = NEAR.nz, H = T.h, st = 2;
+      const axes = [[1, 0], [0, 1], [1, 1], [1, -1]];
+      const steps = [2, 5, 11, 22, 44];
+      for (let j = 0; j < nz; j += st) for (let i = 0; i < nx; i += st) {
+        const h0 = H[j * nx + i];
+        let occ = 0;
+        for (let d = 0; d < 4; d++) {
+          const dx = axes[d][0], dz = axes[d][1], len = d < 2 ? NEAR.cell : NEAR.cell * 1.4142;
+          let mt = 0;
+          for (let q = 0; q < 5; q++) {
+            const a1 = i + dx * steps[q], b1 = j + dz * steps[q], a2 = i - dx * steps[q], b2 = j - dz * steps[q];
+            if (a1 < 0 || b1 < 0 || a1 >= nx || b1 >= nz || a2 < 0 || b2 < 0 || a2 >= nx || b2 >= nz) break;
+            const t = (H[b1 * nx + a1] + H[b2 * nx + a2] - 2 * h0) / (2 * steps[q] * len);
+            if (t > mt) mt = t;
+          }
+          occ += mt / Math.sqrt(1 + mt * mt);
+        }
+        const ao = 1 - Math.min(0.62, 1.5 * (occ / 4));
+        for (let b = 0; b < st && j + b < nz; b++) for (let a2 = 0; a2 < st && i + a2 < nx; a2++) sl[((j + b) * nx + i + a2) * 4 + 3] = ao;
+      }
+    }
+    this.slopeTex = new THREE.DataTexture(sl, NEAR.nx, NEAR.nz, THREE.RGBAFormat, THREE.FloatType);
+    this.slopeTex.internalFormat = 'RGBA16F';
+    this.slopeTex.minFilter = THREE.LinearMipmapLinearFilter; this.slopeTex.magFilter = THREE.LinearFilter;
+    this.slopeTex.generateMipmaps = true; this.slopeTex.needsUpdate = true;
+
+    this.impData = new Float32Array(IMP.nx * IMP.nz * 2);
+    this.impTex = new THREE.DataTexture(this.impData, IMP.nx, IMP.nz, THREE.RGFormat, THREE.FloatType);
+    this.impTex.internalFormat = 'RG16F';
+    this.impTex.minFilter = THREE.LinearMipmapLinearFilter; this.impTex.magFilter = THREE.LinearFilter;
+    this.impTex.generateMipmaps = true;
+    this.impTex.wrapS = this.impTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.impVersion = -1;
+    this.impField = null;
+
+    const U = (v) => ({ value: v });
+    this.uni = {
+      ...shared,
+      uHeight: U(this.heightTex), uSlope: U(this.slopeTex), uImprint: U(this.impTex),
+      uNearRect: U(new THREE.Vector4(NEAR.x0, NEAR.z0, NEAR.cell, 0)),
+      uNearSize: U(new THREE.Vector2(NEAR.nx, NEAR.nz)),
+      uImpRect: U(new THREE.Vector4(IMP.x0, IMP.z0, 1 / (IMP.nx * IMP.cell), 1 / (IMP.nz * IMP.cell))),
+    };
+
+    // --- clip levels
+    this.clip = [];
+    const geo = gridGeometry(this.N);
+    for (let l = 0; l < CLIP_LEVELS; l++) {
+      const uniforms = { ...this.uni, uLevel: U(new THREE.Vector4(0, 0, 0.01 * (1 << l), l)), uHalf: U(this.N / 2), uInner: U(new THREE.Vector4(1e9, 1e9, -1e9, -1e9)) };
+      const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_CLIP, fragmentShader: FRAG, defines: { NEARTEX: 1 } });
+      const depth = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_CLIP, fragmentShader: FRAG_DEPTH, side: THREE.BackSide });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false;
+      mesh.userData.depthMaterial = depth;
+      this.clip.push({ mesh, uniforms, cell: 0.01 * (1 << l) });
+    }
+    this._buildStatic();
+  }
+
+  _staticMaterial(nearTex, inner) {
+    const uniforms = { ...this.uni, uInner: { value: inner } };
+    const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_STATIC, fragmentShader: FRAG, defines: nearTex ? { NEARTEX: 1 } : {} });
+    const depth = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_STATIC, fragmentShader: FRAG_DEPTH, side: THREE.BackSide });
+    return { mat, depth };
+  }
+
+  _buildStatic() {
+    const T = this.world.terrain;
+    this.staticNear = []; // levels 5..7, drawn with the near camera
+    this.staticFar = [];
+    const empty = new THREE.Vector4(1e9, 1e9, -1e9, -1e9);
+    this.l5Inner = new THREE.Vector4(1e9, 1e9, -1e9, -1e9);
+
+    // Coarse height grids for long-range sun visibility.
+    const mk = (cell, n, cx, cz) => {
+      const g = { cell, n, x0: cx - (n / 2) * cell, z0: cz - (n / 2) * cell, h: new Float32Array(n * n) };
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) g.h[j * n + i] = macroHeight(g.x0 + i * cell, g.z0 + j * cell);
+      return g;
+    };
+    const G0 = mk(5.12, 512, 0, -15.36), G1 = mk(40.96, 512, 0, -15.36);
+    const sample = (g, x, z) => {
+      let gx = (x - g.x0) / g.cell, gz = (z - g.z0) / g.cell;
+      if (gx < 0 || gz < 0 || gx > g.n - 1.001 || gz > g.n - 1.001) return -1e9;
+      const i = gx | 0, j = gz | 0, fx = gx - i, fz = gz - j, k = j * g.n + i;
+      const a = g.h[k], b = g.h[k + 1], c = g.h[k + g.n], d = g.h[k + g.n + 1];
+      return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fz;
+    };
+    const sun = this.shared.uSunDir.value;
+    const hl = Math.hypot(sun.x, sun.z), ux = sun.x / hl, uz = sun.z / hl, uy = sun.y / hl;
+    const sunVis = (x, y, z, c) => {
+      let m = 1;
+      for (let t = Math.max(12, c * 2.5); t < 16000; t *= 1.13) {
+        const px = x + ux * t, pz = z + uz * t;
+        let h = t < 1200 ? sample(G0, px, pz) : -1e9;
+        if (h < -1e8) h = sample(G1, px, pz);
+        if (h < -1e8) break;
+        const k = (y + 1.5 + uy * t - h) / t;
+        if (k < m) { m = k; if (m < -0.02) break; }
+      }
+      return Math.min(1, Math.max(0, (m + 0.006) / 0.022));
+    };
+
+    let prev = { x0: NEAR.x0, x1: NEAR.x1, z0: NEAR.z0, z1: NEAR.z1 };
+    // Level 5: the near lattice subsampled; shaded from the near textures.
+    {
+      const c = 0.32, st = 8, nx = (NEAR.nx - 1) / st, nz = (NEAR.nz - 1) / st;
+      const pos = new Float32Array((nx + 1) * (nz + 1) * 3);
+      for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+        const k = (j * (nx + 1) + i) * 3;
+        pos[k] = NEAR.x0 + i * c; pos[k + 2] = NEAR.z0 + j * c;
+        pos[k + 1] = T.h[j * st * NEAR.nx + i * st];
+      }
+      // Odd rim vertices follow the next ring's edges.
+      const fix = (i, j, di, dj) => { const k = (j * (nx + 1) + i) * 3; pos[k + 1] = 0.5 * (pos[((j - dj) * (nx + 1) + i - di) * 3 + 1] + pos[((j + dj) * (nx + 1) + i + di) * 3 + 1]); };
+      for (let i = 1; i < nx; i += 2) { fix(i, 0, 1, 0); fix(i, nz, 1, 0); }
+      for (let j = 1; j < nz; j += 2) { fix(0, j, 0, 1); fix(nx, j, 0, 1); }
+      const idx = new Uint32Array(nx * nz * 6);
+      let q = 0;
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        const a = j * (nx + 1) + i, b = a + 1, cc = a + nx + 1, d = cc + 1;
+        idx[q++] = a; idx[q++] = cc; idx[q++] = d; idx[q++] = a; idx[q++] = d; idx[q++] = b;
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(pos.length), 3));
+      g.setAttribute('aSun', new THREE.BufferAttribute(new Float32Array(pos.length / 3).fill(1), 1));
+      g.setAttribute('aAux', new THREE.BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+      g.setIndex(new THREE.BufferAttribute(idx, 1));
+      const { mat, depth } = this._staticMaterial(true, this.l5Inner);
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.frustumCulled = false;
+      mesh.userData.depthMaterial = depth;
+      this.staticNear.push(mesh);
+      this.level5 = mesh;
+    }
+
+    const N = this.staticN, cx = 0, cz = -15.36;
+    for (let level = 6; level <= 14; level++) {
+      const c = 0.32 * (1 << (level - 5)), c2 = c * 2;
+      const b = {
+        x0: Math.floor((cx - (N / 2) * c) / c2) * c2, x1: Math.ceil((cx + (N / 2) * c) / c2) * c2,
+        z0: Math.floor((cz - (N / 2) * c) / c2) * c2, z1: Math.ceil((cz + (N / 2) * c) / c2) * c2,
+      };
+      const nx = Math.round((b.x1 - b.x0) / c), nz = Math.round((b.z1 - b.z0) / c);
+      const W = nx + 3; // padded by one lattice point on each side for normals
+      const H = new Float32Array(W * (nz + 3));
+      const gl = new Float32Array(W * (nz + 3));
+      const hx0 = (prev.x0 - b.x0) / c, hx1 = (prev.x1 - b.x0) / c, hz0 = (prev.z0 - b.z0) / c, hz1 = (prev.z1 - b.z0) / c;
+      for (let j = -1; j <= nz + 1; j++) for (let i = -1; i <= nx + 1; i++) {
+        if (i > hx0 + 1 && i < hx1 - 1 && j > hz0 + 1 && j < hz1 - 1) continue; // inside the hole
+        const k = (j + 1) * W + i + 1;
+        H[k] = macroHeight(b.x0 + i * c, b.z0 + j * c);
+        gl[k] = lastGlacier();
+      }
+      const at = (i, j) => H[(j + 1) * W + i + 1];
+      const map = new Int32Array((nx + 1) * (nz + 1)).fill(-1);
+      const pos = [], nor = [], sv = [], aux = [];
+      let count = 0;
+      for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+        if (i > hx0 && i < hx1 && j > hz0 && j < hz1) continue;
+        let h = at(i, j);
+        const last = level === 14;
+        if (!last) {
+          if ((j === 0 || j === nz) && (i & 1)) h = 0.5 * (at(i - 1, j) + at(i + 1, j));
+          else if ((i === 0 || i === nx) && (j & 1)) h = 0.5 * (at(i, j - 1) + at(i, j + 1));
+        }
+        const x = b.x0 + i * c, z = b.z0 + j * c;
+        map[j * (nx + 1) + i] = count++;
+        pos.push(x, h, z);
+        const onHole = (i >= hx0 && i <= hx1 && j >= hz0 && j <= hz1);
+        let dx, dz;
+        if (onHole) { dx = (macroHeight(x + c * 0.5, z) - macroHeight(x - c * 0.5, z)) / c; dz = (macroHeight(x, z + c * 0.5) - macroHeight(x, z - c * 0.5)) / c; }
+        else { dx = (at(i + 1, j) - at(i - 1, j)) / c2; dz = (at(i, j + 1) - at(i, j - 1)) / c2; }
+        const nl = 1 / Math.hypot(dx, 1, dz);
+        nor.push(-dx * nl, nl, -dz * nl);
+        sv.push(sunVis(x, h, z, c));
+        aux.push(gl[(j + 1) * W + i + 1], snowBias(x, z));
+      }
+      const idx = [];
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        if (i >= hx0 && i + 1 <= hx1 && j >= hz0 && j + 1 <= hz1) continue;
+        const a = map[j * (nx + 1) + i], bb = map[j * (nx + 1) + i + 1], cc = map[(j + 1) * (nx + 1) + i], d = map[(j + 1) * (nx + 1) + i + 1];
+        idx.push(a, cc, d, a, d, bb);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nor), 3));
+      g.setAttribute('aSun', new THREE.BufferAttribute(new Float32Array(sv), 1));
+      g.setAttribute('aAux', new THREE.BufferAttribute(new Float32Array(aux), 2));
+      g.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
+      const { mat, depth } = this._staticMaterial(false, empty);
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.frustumCulled = false;
+      mesh.userData.depthMaterial = depth;
+      (level <= 7 ? this.staticNear : this.staticFar).push(mesh);
+      prev = b;
+    }
+  }
+
+  // Dense proxy of the near region for the static shadow cascade.
+  buildShadowProxy() {
+    const T = this.world.terrain, st = 2, c = NEAR.cell * st;
+    const nx = (NEAR.nx - 1) / st, nz = (NEAR.nz - 1) / st;
+    const pos = new Float32Array((nx + 1) * (nz + 1) * 3);
+    for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+      const k = (j * (nx + 1) + i) * 3;
+      pos[k] = NEAR.x0 + i * c; pos[k + 2] = NEAR.z0 + j * c; pos[k + 1] = T.h[j * st * NEAR.nx + i * st];
+    }
+    const idx = new Uint32Array(nx * nz * 6);
+    let q = 0;
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const a = j * (nx + 1) + i, b = a + 1, cc = a + nx + 1, d = cc + 1;
+      idx[q++] = a; idx[q++] = cc; idx[q++] = d; idx[q++] = a; idx[q++] = d; idx[q++] = b;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uInner: { value: new THREE.Vector4(1e9, 1e9, -1e9, -1e9) } },
+      vertexShader: 'varying vec3 vWorld; void main(){ vWorld = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }',
+      fragmentShader: FRAG_DEPTH, side: THREE.BackSide,
+    });
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+
+  // Centre the clip levels on the player and push imprint changes to the GPU.
+  update(renderer, px, pz) {
+    let inner = null;
+    for (let l = 0; l < CLIP_LEVELS; l++) {
+      const L = this.clip[l], snap = L.cell * 2;
+      const x = Math.round(px / snap) * snap, z = Math.round(pz / snap) * snap;
+      L.uniforms.uLevel.value.set(x, z, L.cell, l);
+      if (inner) L.uniforms.uInner.value.copy(inner); else L.uniforms.uInner.value.set(1e9, 1e9, -1e9, -1e9);
+      const h = (this.N / 2) * L.cell;
+      inner = new THREE.Vector4(x - h, z - h, x + h, z + h);
+    }
+    this.l5Inner.copy(inner);
+    this._flushImprints(renderer);
+  }
+
+  _flushImprints(renderer) {
+    const I = this.world.imprints;
+    if (I !== this.impField) { this.impField = I; this.impVersion = -1; }
+    if (I.version === this.impVersion) return;
+    this.impVersion = I.version;
+    const d = this.impData, nx = IMP.nx;
+    const copy = (i0, j0, i1, j1) => {
+      for (let j = j0; j <= j1; j++) for (let i = i0, k = j * nx + i0; i <= i1; i++, k++) { d[k * 2] = I.h[k]; d[k * 2 + 1] = I.m[k]; }
+    };
+    const props = renderer.properties.get(this.impTex);
+    const full = !props.__webglTexture || I.dirty.some((r) => (r[2] - r[0]) * (r[3] - r[1]) > 500000);
+    if (full) {
+      copy(0, 0, nx - 1, IMP.nz - 1);
+      this.impTex.needsUpdate = true;
+      I.dirty.length = 0;
+      return;
+    }
+    const gl = renderer.getContext();
+    renderer.state.activeTexture(gl.TEXTURE0);
+    renderer.state.bindTexture(gl.TEXTURE_2D, props.__webglTexture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    for (const r of I.dirty) {
+      const w = r[2] - r[0] + 1, h = r[3] - r[1] + 1;
+      copy(r[0], r[1], r[2], r[3]);
+      const buf = new Float32Array(w * h * 2);
+      for (let j = 0; j < h; j++) buf.set(d.subarray(((r[1] + j) * nx + r[0]) * 2, ((r[1] + j) * nx + r[0] + w) * 2), j * w * 2);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, r[0], r[1], w, h, gl.RG, gl.FLOAT, buf);
+    }
+    gl.generateMipmap(gl.TEXTURE_2D);
+    renderer.state.unbindTexture();
+    I.dirty.length = 0;
+  }
+}
