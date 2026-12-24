@@ -143,7 +143,7 @@ vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
   float dist = length(v);
   float h = (cam.y + wp.y) * .5;
   float dens = exp(-max(h + 1040., 0.) / 1300.);
-  float t = 1. - exp(-dist * dens / 5500.);
+  float t = 1. - exp(-dist * dens / 4000.);
   vec3 d = v / dist;
   lit = clamp(lit, 0., 1.);
   lit *= lit * lit;
