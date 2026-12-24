@@ -365,122 +365,338 @@ export const AXE = { length: 0.75 };
 
 const AXE_L = AXE.length;
 const SHAFT_RX = 0.011, SHAFT_RZ = 0.015;      // 22 × 30 mm oval, long axis along Z
-const PICK_LEN = 0.17, PICK_DROOP = 0.052;
-const GRIP_Y0 = 0.062, GRIP_Y1 = 0.262;
+// The gripping glove is carved around the head (axeClearance, below). Within HEAD_KEEP of the
+// shaft axis the head's outline, top line and thickness are that contract: the formulas of the
+// gripped part are frozen there, and the pick and the adze take their own shape outside it.
+const HEAD_KEEP = 0.05;
+const PICK_LEN = 0.172;                         // shaft axis → pick tip
+const PICK_L0 = 0.17, PICK_DROOP = 0.052;       // top-line curve of the gripped part
+const GRIP_Y0 = 0.200, GRIP_Y1 = 0.262;         // rubber grip band, low on the shaft
+const FERRULE_Y0 = 0.074, FERRULE_Y1 = 0.098;   // steel sleeve that holds the spike
 
 const STEEL = [0.62, 0.62, 0.635];
-const TEAL = [0.02, 0.42, 0.40];
+const TEAL = [0.17, 0.55, 0.46];
+const ALU = [0.74, 0.75, 0.74];
 const INK = [0.012, 0.014, 0.016];
-const LABEL_RED = [0.72, 0.07, 0.02];
 
+// Plain bright steel (crampons and other small hardware).
 function steelPaint(x, y, z, nx, ny, nz, o) {
   const n = fbm(x * 70, y * 70, z * 70) - 0.5, s = fbm(x * 9 + 3, y * 260, z * 9) - 0.5;
   const g = 1 + n * 0.16 + s * 0.06;
   o[0] = STEEL[0] * g; o[1] = STEEL[1] * g; o[2] = STEEL[2] * g; o[3] = 0.32 + n * 0.16; o[4] = 1;
 }
 
+// ── worn, brushed tool steel ─────────────────────────────────────────────
+// Albedo sits well below white and a little warm, so the head takes its colour from the low sun
+// and the sky instead of reading as white plastic; bright values are kept for worn edges, the
+// ground bevels and scratches.
+const STEEL_BODY = [0.54, 0.50, 0.43], STEEL_WORN = [0.93, 0.89, 0.81], STEEL_GRIME = [0.16, 0.135, 0.11];
+// The cut edge walls of the plate are not polished: a thin warm oxide sits on them.
+const STEEL_OXIDE = [0.80, 0.58, 0.40];
+function oxidise(o, k, level) {
+  for (let i = 0; i < 3; i++) o[i] = mix(o[i], STEEL_OXIDE[i] * level, k);
+  o[3] = mix(o[3], 0.55, k);
+}
+
+// Sparse straight scratches, mostly along u (metres). Returns 0..1.
+function scratches(u, v, seed) {
+  let s = 0;
+  for (let f = 0; f < 3; f++) {
+    const ang = (f - 1) * 0.16 + (hash3(f, 7, seed) - 0.5) * 0.12, c = Math.cos(ang), sn = Math.sin(ang);
+    const a = u * c + v * sn, b = -u * sn + v * c;
+    const pitch = 0.0046 + 0.0017 * f, id = Math.floor(b / pitch), fr = b / pitch - id;
+    const h1 = hash3(id, f * 17 + 3, seed);
+    if (h1 > 0.42) continue;
+    const h2 = hash3(id, f * 17 + 5, seed), h3 = hash3(id, f * 17 + 9, seed);
+    const a0 = (h2 - 0.5) * 0.36, len = 0.018 + 0.10 * h3;
+    const along = sstep(0, 0.005, a - a0) * sstep(0, 0.005, a0 + len - a);
+    const w = Math.abs(fr - 0.5) * pitch;
+    s = Math.max(s, along * sstep(0.0012, 0.00025, w) * (0.45 + 0.55 * h3));
+  }
+  return s;
+}
+
+// u along the brushing direction, v across it, w a third coordinate that separates faces.
+// edge 0..1 = polished by wear, grime 0..1 = dirt and oxide in recesses, tone scales the body.
+function wornSteel(u, v, w, seed, edge, grime, tone, o) {
+  const streak = vnoise(u * 16 + seed * 3.7, v * 430 + seed * 1.3, w * 40 + seed) - 0.5;
+  const fine = vnoise(u * 90 + 5.1, v * 900 + seed * 9.1, w * 200) - 0.5;
+  const cloud = fbm(u * 22 + seed * 2.3, v * 58 + 7.7, w * 30 + 1.9) - 0.5;
+  const sc = scratches(u, v, seed);
+  const stain = sstep(0.10, 0.30, cloud) * 0.42 + grime;
+  let k = tone * (1 + streak * 0.36 + fine * 0.14 + cloud * 0.26);
+  k *= 1 - 0.55 * clamp(stain, 0, 1);
+  const bright = clamp(edge + sc * 0.75, 0, 1);
+  for (let i = 0; i < 3; i++) o[i] = mix(mix(STEEL_BODY[i] * k, STEEL_GRIME[i], clamp(stain, 0, 1) * 0.5), STEEL_WORN[i] * (0.86 + streak * 0.2), bright);
+  o[3] = clamp(0.46 + streak * 0.16 + cloud * 0.10 + stain * 0.22 - bright * 0.22, 0.2, 0.8);
+  o[4] = 1 - 0.35 * clamp(stain, 0, 1);
+}
+
+// ── head plate: socket, pick ─────────────────────────────────────────────
+const PICK_Y5 = AXE_L - PICK_DROOP * Math.pow(HEAD_KEEP / PICK_L0, 1.8);
+const PICK_M5 = 1.8 * PICK_DROOP / PICK_L0 * Math.pow(HEAD_KEEP / PICK_L0, 0.8);
 function pickTopY(z) {
   if (z >= 0) return AXE_L;
-  return AXE_L - PICK_DROOP * Math.pow(Math.min(1, -z / PICK_LEN), 1.8);
+  if (z >= -HEAD_KEEP) return AXE_L - PICK_DROOP * Math.pow(Math.min(1, -z / PICK_L0), 1.8);
+  const d = -z - HEAD_KEEP;                     // beyond the hand the curve tightens toward the point
+  return PICK_Y5 - PICK_M5 * d - 2.0 * d * d;
 }
-function pickDepth(t) {
-  return Math.min(0.031 - 0.018 * sstep(0.05, 0.95, t), (1 - t) * PICK_LEN * 0.45 + 0.0004);
+const pickDepth0 = (t) => Math.min(0.031 - 0.018 * sstep(0.05, 0.95, t), (1 - t) * PICK_L0 * 0.45 + 0.0004);
+const PICK_D5 = pickDepth0(HEAD_KEEP / PICK_L0), PICK_DM5 = (pickDepth0((HEAD_KEEP - 1e-5) / PICK_L0) - PICK_D5) / 1e-5;
+const PICK_DEEP = 0.0272;
+// Depth of the blade below its top line (to the tooth tips), s = distance from the shaft axis.
+// Past the hand the blade keeps its full depth, then closes quickly to a blunt point.
+function pickDepthAt(s) {
+  if (s <= HEAD_KEEP) return pickDepth0(s / PICK_L0);
+  const e = s - HEAD_KEEP, tau = 0.012, dip = PICK_DM5 * tau;
+  const blade = PICK_D5 - dip * (1 - Math.exp(-e / tau)) + (PICK_DEEP - PICK_D5 + dip) * sstep(0, 0.05, e);
+  return smin(blade, (PICK_LEN - s) * 0.72 + 0.0012, 0.007);
 }
+function pickDepth(t) { return pickDepthAt(t * PICK_LEN); }
+const headHalfT0 = (z) => (z > -0.015 ? 0.0045 : mix(0.0042, 0.0015, Math.pow(clamp((-z - 0.015) / 0.155, 0, 1), 0.9)));
+const HEAD_T5 = headHalfT0(-HEAD_KEEP);
 function headHalfT(z) {
-  if (z > -0.015) return 0.0045;
-  return mix(0.0042, 0.0015, Math.pow(clamp((-z - 0.015) / 0.155, 0, 1), 0.9));
+  if (z >= -HEAD_KEEP) return headHalfT0(z);
+  // the forged head steps down to a 4 mm blade just past the hand
+  return mix(HEAD_T5, 0.0021, sstep(HEAD_KEEP, 0.080, -z)) * (1 - 0.30 * sstep(0.11, PICK_LEN, -z));
 }
 
-// Head plate outline in the (z, y) plane, counter-clockwise (top edge runs toward the pick tip).
-function headProfile() {
-  const P = [[0.034, AXE_L], [0.017, AXE_L]];
-  const NT = 30;
-  for (let i = 0; i <= NT; i++) { const z = -PICK_LEN * i / NT; P.push([z, pickTopY(z)]); }
-  const base = (z) => pickTopY(z) - pickDepth(-z / PICK_LEN);
-  // teeth: ramp faces the tip, steep face looks back at the shaft
-  const tA = 0.9, tB = 0.38, NTEETH = 10, pitch = (tA - tB) * PICK_LEN / NTEETH;
-  let z = -tA * PICK_LEN;
-  for (let j = 0; j < NTEETH; j++) {
-    const nd = 0.0026 + 0.0008 * j / NTEETH;
-    P.push([z, base(z)]);
-    P.push([z + 0.16 * pitch, base(z + 0.16 * pitch) + nd]);
-    z += pitch;
+// Teeth: notches cut up into the underside; ramps face the tip, steep faces look back at the shaft.
+const TOOTH_S0 = 0.0615, TOOTH_S1 = PICK_LEN - 0.0115, TOOTH_N = 10, TOOTH_PITCH = (TOOTH_S1 - TOOTH_S0) / TOOTH_N, TOOTH_STEEP = 0.22;
+function toothDepth(s) {
+  if (s < TOOTH_S0 - 1e-9 || s > TOOTH_S1 + 1e-9) return 0;
+  return Math.min(mix(0.0040, 0.0056, (s - TOOTH_S0) / (TOOTH_S1 - TOOTH_S0)), 0.40 * pickDepthAt(s));
+}
+function toothCut(s) {
+  const nd = toothDepth(s);
+  if (nd <= 0) return 0;
+  const q = (TOOTH_S1 - s) / TOOTH_PITCH, f = Math.max(q - Math.floor(q + 1e-7), 0);
+  return nd * (f < TOOTH_STEEP ? f / TOOTH_STEEP : (1 - f) / (1 - TOOTH_STEEP));
+}
+const SOCKET = [[-0.021, pickTopY(-0.021) - pickDepthAt(0.021)], [-0.0185, 0.7145], [-0.0165, 0.709], [0.0165, 0.709], [0.0195, 0.716], [0.034, 0.7385]];
+function headBottomY(z) {
+  if (z <= -0.021) return pickTopY(z) - pickDepthAt(-z) + toothCut(-z);
+  for (let i = 1; i < SOCKET.length; i++) if (z <= SOCKET[i][0]) return mix(SOCKET[i - 1][1], SOCKET[i][1], (z - SOCKET[i - 1][0]) / (SOCKET[i][0] - SOCKET[i - 1][0]));
+  return SOCKET[SOCKET.length - 1][1];
+}
+// The lower half of the blade is ground thinner toward the teeth (a visible grind line).
+const GRIND_W0 = 0.5;
+function headHalfAt(z, y) {
+  let h = headHalfT(z);
+  if (z < -HEAD_KEEP) {
+    const w = (pickTopY(z) - y) / pickDepthAt(-z);
+    h *= 1 - 0.62 * sstep(HEAD_KEEP, 0.078, -z) * clamp((w - GRIND_W0) / (1 - GRIND_W0), 0, 1);
   }
-  P.push([z, base(z)]);
-  for (let i = 1; i <= 8; i++) { const zz = mix(z, -0.021, i / 8); P.push([zz, base(zz)]); }
-  P.push([-0.0185, 0.7145], [-0.0165, 0.709], [0.0165, 0.709], [0.0195, 0.716], [0.034, 0.7385]);
-  return P;
+  return h;
 }
 
-function insetPolygon(poly, d) {
-  const n = poly.length, out = [];
-  for (let i = 0; i < n; i++) {
-    const a = poly[(i + n - 1) % n], b = poly[i], c = poly[(i + 1) % n];
-    let e0x = b[0] - a[0], e0y = b[1] - a[1], e1x = c[0] - b[0], e1y = c[1] - b[1];
-    const l0 = Math.hypot(e0x, e0y) || 1, l1 = Math.hypot(e1x, e1y) || 1;
-    e0x /= l0; e0y /= l0; e1x /= l1; e1y /= l1;
-    // outward normals of a CCW polygon: (dy, −dx)
-    let mx = e0y + e1y, my = -e0x - e1x;
-    const ml = Math.hypot(mx, my) || 1;
-    mx /= ml; my /= ml;
-    const s = d / Math.max(mx * e0y + my * -e0x, 0.4);
-    out.push([b[0] - mx * s, b[1] - my * s]);
+function fillSteps(marks, step) {
+  marks = [...marks].sort((a, b) => a - b);
+  const out = [marks[0]];
+  for (let i = 1; i < marks.length; i++) {
+    const a = out[out.length - 1], b = marks[i];
+    if (b - a < 0.00035) continue;
+    const st = typeof step === 'function' ? step((a + b) / 2) : step, n = Math.max(1, Math.ceil((b - a) / st - 1e-6));
+    for (let k = 1; k <= n; k++) out.push(a + (b - a) * k / n);
   }
   return out;
 }
 
-// Plate: outline in (z, y), thickness along X = 2·halfT(z), with a small chamfer on every edge.
-function extrudePlate(soup, poly, halfT, bevel) {
-  const ins = insetPolygon(poly, bevel), n = poly.length;
-  const L = [[], [], [], []];
-  for (let i = 0; i < n; i++) {
-    const h = halfT(poly[i][0]), hb = Math.max(h - bevel, h * 0.35);
-    L[0].push([-h, ins[i][1], ins[i][0]]);
-    L[1].push([-hb, poly[i][1], poly[i][0]]);
-    L[2].push([hb, poly[i][1], poly[i][0]]);
-    L[3].push([h, ins[i][1], ins[i][0]]);
+// One structured sheet per side (columns along the pick, rows from the top line to the underside) so
+// the faces carry enough vertices for the finish; a 0.6 mm chamfer and the edge wall run all round.
+function buildHeadPlate(soup) {
+  const C = 0.0006, marks = [0.034, 0.034 - C, 0.0195, 0.0165, -0.0165, -0.0185, -0.021, -PICK_LEN, -PICK_LEN + C];
+  for (let k = 0; k <= TOOTH_N; k++) {
+    const st = TOOTH_S1 - k * TOOTH_PITCH;
+    marks.push(-st);
+    if (k < TOOTH_N) marks.push(-(st - TOOTH_STEEP * TOOTH_PITCH));
   }
-  for (let l = 0; l < 3; l++) for (let k = 0; k < n; k++) {
-    const k1 = (k + 1) % n;
-    soup.quad(L[l][k], L[l + 1][k], L[l + 1][k1], L[l][k1]);
+  const zs = fillSteps(marks, (z) => (z > -0.046 ? 0.0034 : 0.0021));
+  const U1 = 8, U2 = 8, LW = 4, nc = zs.length, cols = [];
+  for (let i = 0; i < nc; i++) {
+    const z = zs[i], yT = pickTopY(z), yB = headBottomY(z), D = yT - yB, c = Math.min(C, 0.3 * D);
+    const env = z < -0.021 ? pickDepthAt(-z) : D;
+    const rootH = Math.min(Math.max(toothDepth(-z) + 0.0007, 0.0024), 0.6 * env);
+    const yR = Math.max(yT - env + rootH, yB + c * 1.5), yG = Math.max(yT - GRIND_W0 * env, yR + (yT - c - yR) * 0.15);
+    const ys = [yT];
+    for (let k = 0; k <= U1; k++) ys.push(mix(yT - c, yG, k / U1));
+    for (let k = 1; k <= U2; k++) ys.push(mix(yG, yR, k / U2));
+    for (let k = 1; k <= LW; k++) ys.push(mix(yR, yB + c, k / LW));
+    ys.push(yB);
+    cols.push(ys);
   }
-  const tris = THREE.ShapeUtils.triangulateShape(ins.map((q) => new THREE.Vector2(q[0], q[1])), []);
-  for (const t of tris) {
-    let [i, j, k] = t;
-    const ar = (ins[j][0] - ins[i][0]) * (ins[k][1] - ins[i][1]) - (ins[j][1] - ins[i][1]) * (ins[k][0] - ins[i][0]);
-    if (ar < 0) { const s = j; j = k; k = s; }
-    soup.tri(L[0][i], L[0][j], L[0][k]);
-    soup.tri(L[3][i], L[3][k], L[3][j]);
+  const nr = cols[0].length;
+  const P = (i, j, sd) => {
+    const z = zs[i], y = cols[i][j], h = headHalfAt(z, y);
+    const rim = i === 0 || i === nc - 1 || j === 0 || j === nr - 1;
+    return [sd * (rim ? Math.max(h - C, h * 0.35) : h), y, z];
+  };
+  for (let i = 0; i < nc - 1; i++) for (let j = 0; j < nr - 1; j++) {
+    soup.quad(P(i, j, 1), P(i + 1, j, 1), P(i + 1, j + 1, 1), P(i, j + 1, 1));
+    soup.quad(P(i, j, -1), P(i, j + 1, -1), P(i + 1, j + 1, -1), P(i + 1, j, -1));
+  }
+  const loop = [];
+  for (let i = 0; i < nc - 1; i++) loop.push([i, 0]);
+  for (let j = 0; j < nr - 1; j++) loop.push([nc - 1, j]);
+  for (let i = nc - 1; i > 0; i--) loop.push([i, nr - 1]);
+  for (let j = nr - 1; j > 0; j--) loop.push([0, j]);
+  for (let k = 0; k < loop.length; k++) {
+    const a = loop[k], b = loop[(k + 1) % loop.length];
+    soup.quad(P(a[0], a[1], 1), P(a[0], a[1], -1), P(b[0], b[1], -1), P(b[0], b[1], 1));
   }
 }
 
-const ADZE_Z0 = 0.004, ADZE_LEN = 0.084;
-function adzeTop(u) { return AXE_L - 0.028 * Math.pow(u, 1.7); }
-function adzeHalfW(u) { return 0.0125 + 0.0185 * Math.pow(u, 1.25); }
-function adzeThick(u) { return mix(0.0052, 0.0011, Math.pow(u, 1.2)); }
-function adzePoint(u, v, bottom) {
-  const uu = clamp(u * (1 - 0.07 * v * v), 0, 1);
-  const y = adzeTop(uu), z = ADZE_Z0 + ADZE_LEN * uu;
-  if (!bottom) return [v * adzeHalfW(uu), y, z];
-  const dy = -0.028 * 1.7 * Math.pow(Math.max(uu, 1e-4), 0.7), dz = ADZE_LEN, l = Math.hypot(dy, dz), th = adzeThick(uu);
-  return [v * adzeHalfW(uu), y - th * dz / l, z + th * dy / l];
+const paintTmp = [0, 0, 0, 0, 0];
+function headPaint(x, y, z, nx, ny, nz, o) {
+  const s = -z, yT = pickTopY(z), yB = headBottomY(z), env = z < -0.021 ? pickDepthAt(s) : yT - yB;
+  const w = (yT - y) / env, face = sstep(0.75, 0.97, Math.abs(nx)), wall = 1 - sstep(0.2, 0.5, Math.abs(nx));
+  // wear: the chamfers, the top edge, the tooth tips and the point; the cut edge walls stay dull
+  const lowEdge = sstep(0.0022, 0.0002, y - yB) * sstep(0.055, 0.075, s);
+  let edge = (1 - face) * (1 - wall) * 0.8 + wall * 0.7 * lowEdge + face * (0.5 * sstep(0.0014, 0.0001, yT - y) + 0.7 * lowEdge) + 0.5 * sstep(PICK_LEN - 0.022, PICK_LEN, s);
+  // the ground band below the grind line is cleaner, with cross-grain from the wheel
+  const ground = face * sstep(HEAD_KEEP, 0.078, s) * sstep(GRIND_W0 - 0.012, GRIND_W0 + 0.012, w);
+  const cross = vnoise(z * 520, y * 30, x * 60) - 0.5;
+  // dirt sits in the tooth notches, along the grind line and around the socket
+  const notch = sstep(0.0005, 0.0030, toothCut(s)) * sstep(0.0045, 0.0008, y - yB);
+  const grime = 0.55 * notch + 0.25 * sstep(0.03, 0.0, Math.abs(w - GRIND_W0 + 0.03)) * sstep(HEAD_KEEP, 0.078, s) * face
+    + 0.35 * sstep(0.03, 0.012, s) * sstep(0.722, 0.712, y);
+  wornSteel(z, y - yT, x, 11 + (x > 0 ? 0 : 5), clamp(edge, 0, 1), grime, 1 + ground * (0.22 + cross * 0.22), paintTmp);
+  oxidise(paintTmp, wall * 0.85 * (1 - 0.6 * lowEdge), 0.86 + cross * 0.3);
+  o[0] = paintTmp[0]; o[1] = paintTmp[1]; o[2] = paintTmp[2];
+  o[3] = paintTmp[3] - ground * 0.08; o[4] = paintTmp[4];
 }
-function buildAdze(soup) {
-  // polar grid around the oval hole so the hole edge is clean; each angular slice is a closed
-  // ring (top out → bottom back) and the slices are lofted into a torus-like shell.
-  const hole = { u: 0.6, au: 0.125, av: 0.30 };
-  const outer = [];
-  const side = (a, b, n) => { for (let i = 0; i < n; i++) outer.push([mix(a[0], b[0], i / n), mix(a[1], b[1], i / n)]); };
-  side([0, 1], [0, -1], 6); side([0, -1], [1, -1], 13); side([1, -1], [1, 1], 10); side([1, 1], [0, 1], 13);
-  const M = 5, rings = [];
-  for (const q of outer) {
-    const ang = Math.atan2(q[1] * 0.022, (q[0] - hole.u) * ADZE_LEN);
-    const hu = hole.u + hole.au * Math.cos(ang), hv = hole.av * Math.sin(ang), ring = [];
-    for (let j = 0; j <= M; j++) ring.push(adzePoint(mix(hu, q[0], j / M), mix(hv, q[1], j / M), false));
-    for (let j = M; j >= 0; j--) ring.push(adzePoint(mix(hu, q[0], j / M), mix(hv, q[1], j / M), true));
+
+// ── adze ─────────────────────────────────────────────────────────────────
+// d = z − ADZE_Z0 runs along the adze; u (as axeClearance uses it) is d / ADZE_LEN.
+const ADZE_Z0 = 0.004, ADZE_L0 = 0.084, ADZE_LEN = 0.110, ADZE_SAG = 0.0055, ADZE_BEVEL = 0.0052;
+const ADZE_D5 = HEAD_KEEP - ADZE_Z0, ADZE_DS = ADZE_LEN - ADZE_SAG, ADZE_WEND = 0.0380;
+const ADZE_W5 = 0.0125 + 0.0185 * Math.pow(ADZE_D5 / ADZE_L0, 1.25);
+const ADZE_M5 = 0.0185 * 1.25 * Math.pow(ADZE_D5 / ADZE_L0, 0.25) / ADZE_L0;
+const ADZE_FLARE = ADZE_WEND - ADZE_W5 - ADZE_M5 * (ADZE_DS - ADZE_D5) * 0.5;
+const ADZE_T5 = mix(0.0052, 0.0011, Math.pow(ADZE_D5 / ADZE_L0, 1.2));
+const adzeTopAt = (d) => AXE_L - 0.028 * Math.pow(d / ADZE_L0, 1.7);
+const adzeSlopeAt = (d) => -0.028 * 1.7 * Math.pow(Math.max(d, 1e-4 * ADZE_L0) / ADZE_L0, 0.7) / ADZE_L0;
+function adzeHalfWAt(d) {
+  if (d <= ADZE_D5) return 0.0125 + 0.0185 * Math.pow(d / ADZE_L0, 1.25);
+  const e = Math.min(d, ADZE_DS) - ADZE_D5, f = e / (ADZE_DS - ADZE_D5);   // straightens, then flares wide
+  return ADZE_W5 + ADZE_M5 * e * (1 - 0.5 * f) + ADZE_FLARE * f * f * f * f;
+}
+function adzeThickAt(d) {
+  if (d <= ADZE_D5) return mix(0.0052, 0.0011, Math.pow(d / ADZE_L0, 1.2));
+  return mix(ADZE_T5, 0.0024, sstep(ADZE_D5, ADZE_LEN, d));
+}
+function adzeTop(u) { return adzeTopAt(u * ADZE_LEN); }
+function adzeHalfW(u) { return adzeHalfWAt(u * ADZE_LEN); }
+function adzeThick(u) { return adzeThickAt(u * ADZE_LEN); }
+const adzeEdgeD = (x) => ADZE_LEN - ADZE_SAG * (x / ADZE_WEND) * (x / ADZE_WEND);   // the cutting edge, gently convex
+const ADZE_HOLE = { c: [0.077, 0], ra: 0.0175, rb: 0.0120 };                          // oval lightening hole (d, x)
+
+// Plate with one elliptical hole, meshed as rays from the hole rim out to the outline (plan
+// coordinates p, q). Each ray is a closed section — top rows out, bottom rows back — and the
+// sections are lofted round the hole, which gives the hole wall and the outer edge for free.
+function rayPlate(soup, outline, hole, nRays, pins, rowsTop, rowsBottom, place) {
+  // resample the outline evenly in a blend of arc length and angle about the hole
+  const n = outline.length, acc = [0];
+  let ang = 0, prev = Math.atan2(outline[0][1] - hole.c[1], outline[0][0] - hole.c[0]);
+  for (let i = 1; i <= n; i++) {
+    const a = outline[i - 1], b = outline[i % n];
+    const t = Math.atan2(b[1] - hole.c[1], b[0] - hole.c[0]);
+    let dt = t - prev; if (dt > Math.PI) dt -= 2 * Math.PI; if (dt < -Math.PI) dt += 2 * Math.PI;
+    ang += Math.abs(dt); prev = t;
+    acc.push([Math.hypot(b[0] - a[0], b[1] - a[1]), ang]);
+  }
+  let len = 0;
+  for (let i = 1; i <= n; i++) len += acc[i][0];
+  const par = [0];
+  { let l = 0; for (let i = 1; i <= n; i++) { l += acc[i][0]; par.push(0.5 * l / len + 0.5 * acc[i][1] / ang); } }
+  const pts = [];
+  for (let k = 0, i = 1; k < nRays; k++) {
+    const t = k / nRays;
+    while (i < n && par[i] < t) i++;
+    const f = (t - par[i - 1]) / Math.max(par[i] - par[i - 1], 1e-12), a = outline[i - 1], b = outline[i % n];
+    pts.push([mix(a[0], b[0], f), mix(a[1], b[1], f)]);
+  }
+  for (const pin of pins) {
+    let best = 0, bd = 1e9;
+    for (let k = 0; k < nRays; k++) { const d = Math.hypot(pts[k][0] - pin[0], pts[k][1] - pin[1]); if (d < bd) { bd = d; best = k; } }
+    pts[best] = pin;
+  }
+  const rings = [];
+  for (const O of pts) {
+    const dx = O[0] - hole.c[0], dy = O[1] - hole.c[1], dl = Math.hypot(dx, dy);
+    const rh = 1 / Math.hypot(dx / dl / hole.ra, dy / dl / hole.rb);
+    const H = [hole.c[0] + dx / dl * rh, hole.c[1] + dy / dl * rh], L = dl - rh, ring = [];
+    const at = (r) => [mix(H[0], O[0], r), mix(H[1], O[1], r)];
+    for (const r of rowsTop(H, O, L)) { const q = at(r[0]); ring.push(place(q[0], q[1], 1, r[1])); }
+    const rb = rowsBottom(H, O, L);
+    for (let k = rb.length - 1; k >= 0; k--) { const q = at(rb[k][0]); ring.push(place(q[0], q[1], -1, rb[k][1])); }
     rings.push(ring);
   }
   soup.loft(rings, { closeLoop: true });
+}
+
+function buildAdze(soup) {
+  // outline (d, x), counter-clockwise seen from above, with rounded corners at the cutting edge
+  const out = [], NS = 40, NE = 36, R = 0.0034;
+  const corner = (a, c, b) => { for (let k = 1; k < 6; k++) { const t = k / 6, u = 1 - t; out.push([u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]]); } };
+  const dS = ADZE_DS - R;
+  for (let i = 0; i <= NS; i++) { const d = dS * i / NS; out.push([d, adzeHalfWAt(d)]); }
+  const xe = ADZE_WEND - R * 1.2;
+  corner([dS, adzeHalfWAt(dS)], [ADZE_DS, ADZE_WEND], [adzeEdgeD(xe), xe]);
+  for (let i = 0; i <= NE; i++) { const x = xe * (1 - 2 * i / NE); out.push([adzeEdgeD(x), x]); }
+  corner([adzeEdgeD(-xe), -xe], [ADZE_DS, -ADZE_WEND], [dS, -adzeHalfWAt(dS)]);
+  for (let i = NS; i >= 0; i--) { const d = dS * i / NS; out.push([d, -adzeHalfWAt(d)]); }
+  const CH = 0.0006, CO = 0.0004;
+  const edgeDist = (d, x) => (adzeEdgeD(clamp(x, -ADZE_WEND, ADZE_WEND)) - d) * Math.hypot(1, adzeSlopeAt(d));
+  const rowsTop = (H, O, L) => {
+    const r0 = CH / L, r1 = 1 - CO / L;
+    // put one row exactly on the start of the cutting bevel where this ray crosses it
+    let rb = r1;
+    if (edgeDist(mix(H[0], O[0], r1), mix(H[1], O[1], r1)) < ADZE_BEVEL) {
+      let a = r0, b = r1;
+      for (let it = 0; it < 22; it++) { const m = (a + b) / 2; if (edgeDist(mix(H[0], O[0], m), mix(H[1], O[1], m)) > ADZE_BEVEL) a = m; else b = m; }
+      rb = Math.max((a + b) / 2, r0);
+    }
+    const rows = [[0, 1]], N1 = 14, N2 = 5;
+    for (let k = 0; k <= N1; k++) rows.push([mix(r0, rb, k / N1), 0]);
+    for (let k = 1; k <= N2; k++) rows.push([mix(rb, r1, k / N2), 0]);
+    rows.push([1, 1]);
+    return rows;
+  };
+  const rowsBottom = (H, O, L) => {
+    const rows = [[0, 1], [CH / L, 0]];
+    for (let k = 1; k < 8; k++) rows.push([k / 8, 0]);
+    rows.push([1 - CO / L, 0], [1, 1]);
+    return rows;
+  };
+  const place = (d, x, side, rim) => {
+    const yy = adzeTopAt(d), sl = adzeSlopeAt(d), l = Math.hypot(1, sl), ny = 1 / l, nz = -sl / l;
+    const th = adzeThickAt(d), bev = clamp(1 - edgeDist(d, x) / ADZE_BEVEL, 0, 1) * (th - 0.0006);
+    const c = rim ? Math.min(0.0005, 0.3 * (th - bev)) : 0;
+    const off = side > 0 ? bev + c : th - c;
+    return [x, yy - ny * off, ADZE_Z0 + d - nz * off];
+  };
+  rayPlate(soup, out, ADZE_HOLE, 144, [[0, 0.0125], [0, -0.0125]], rowsTop, rowsBottom, place);
+}
+
+function adzePaint(x, y, z, nx, ny, nz, o) {
+  const d = z - ADZE_Z0, sl = adzeSlopeAt(clamp(d, 0, ADZE_LEN)), l = Math.hypot(1, sl);
+  const up = ny / l - nz * sl / l;                                   // +1 on the top face, −1 underneath
+  const top = sstep(0.55, 0.9, up), flat = sstep(0.55, 0.9, Math.abs(up)), wall = 1 - sstep(0.2, 0.5, Math.abs(up));
+  const eD = (adzeEdgeD(clamp(x, -ADZE_WEND, ADZE_WEND)) - d) * l, side = adzeHalfWAt(clamp(d, 0, ADZE_DS)) - Math.abs(x);
+  const hr = Math.hypot((d - ADZE_HOLE.c[0]) / ADZE_HOLE.ra, x / ADZE_HOLE.rb);
+  const hd = (hr - 1) * ADZE_HOLE.rb;                                // ≈ distance outside the hole rim
+  const bevel = top * sstep(ADZE_BEVEL + 0.0004, ADZE_BEVEL - 0.0004, eD);
+  // wear: chamfers, the rim of the hole and the cutting edge; the cut walls stay dull
+  const edge = (1 - flat) * (1 - wall) * 0.8 + flat * (0.5 * sstep(0.0016, 0.0002, side) + 0.6 * sstep(0.0016, 0.0002, hd) + 0.85 * sstep(0.0013, 0.0001, eD));
+  const cross = vnoise(x * 60, d * 700, 3.3) - 0.5;
+  const grime = 0.30 * sstep(0.0035, 0.0008, hd) * flat * (0.4 + 0.6 * vnoise(x * 300, d * 300, 1.7))
+    + 0.30 * top * sstep(0.0012, 0.0, Math.abs(eD - ADZE_BEVEL - 0.0006)) + 0.4 * sstep(0.03, 0.012, d);
+  wornSteel(d, x, up > 0 ? 0 : 0.4, 23, clamp(edge, 0, 1), grime, 1.14 + bevel * (0.26 + cross * 0.25), paintTmp);
+  paintTmp[0] *= 0.97; paintTmp[2] *= 1.09;
+  oxidise(paintTmp, wall * 0.9, 0.42 + cross * 0.2);
+  o[0] = paintTmp[0]; o[1] = paintTmp[1]; o[2] = paintTmp[2];
+  o[3] = paintTmp[3] - bevel * 0.12; o[4] = paintTmp[4];
 }
 
 function ovalRing(y, rx, rz, angles, expo = 2) {
@@ -494,7 +710,9 @@ function ovalRing(y, rx, rz, angles, expo = 2) {
 const uniformAngles = (n) => Array.from({ length: n }, (_, i) => 2 * Math.PI * i / n);
 
 // ── shaft markings ───────────────────────────────────────────────────────
-// u = across the broad face (m, +u is "up" for the lettering), y = along the shaft.
+// Printed on both broad faces: a long black panel with the marks left out of it, so the dye
+// shows through. u = across the face (m, +u is the top of the lettering), y = along the shaft;
+// the lettering reads from the spike toward the head.
 const GLYPHS = {
   A: ['.##.', '#..#', '####', '#..#', '#..#'],
   L: ['#...', '#...', '#...', '#...', '####'],
@@ -503,133 +721,167 @@ const GLYPHS = {
   N: ['#..#', '##.#', '#.##', '#..#', '#..#'],
   E: ['####', '#...', '###.', '#...', '####'],
 };
-const WORD = 'ALPINE', PX = 0.0028, TEXT_Y1 = 0.618, TEXT_Y0 = TEXT_Y1 - WORD.length * 5 * PX;
-function textInk(u, y) {
-  const col = Math.floor((TEXT_Y1 - y) / PX), row = Math.floor((2.5 * PX - u) / PX);
+const PANEL_Y0 = 0.322, PANEL_Y1 = 0.552, PANEL_HW = 0.0119, PANEL_LEAN = 0.6;
+const WORD = 'ALPINE', PX = 0.0031, TEXT_Y0 = 0.392;
+const ICON_Y0 = 0.497, BARS_Y0 = 0.334;
+function textMark(u, y) {
+  const col = Math.floor((y - TEXT_Y0) / PX), row = Math.floor((2.5 * PX - u) / PX);
   if (col < 0 || row < 0 || row > 4) return 0;
   const li = Math.floor(col / 5), c = col % 5;
   if (li >= WORD.length || c > 3) return 0;
   return GLYPHS[WORD[li]][row][c] === '#' ? 1 : 0;
 }
-function markInk(u, y) {
-  let ink = textInk(u, y);
-  // twin-peak icon above the word
-  const peak = (uc, w, y0, hgt) => (y >= y0 && y <= y0 + hgt && Math.abs(u - uc) < w * (1 - (y - y0) / hgt) ? 1 : 0);
-  if (y > 0.628) {
-    ink = Math.max(ink, peak(-0.0018, 0.0068, 0.632, 0.021), peak(0.0042, 0.0042, 0.632, 0.013));
-    if (y < 0.6345 && Math.abs(u) < 0.0086) ink = 1;
-    if (Math.abs(u + 0.0018 - (y - 0.6395) * 0.33) < 0.0009 && y > 0.6375 && y < 0.6485) ink = 0;  // snow line
+// 1 where the panel is left unprinted: the word, a twin-peak block after it, three slanted bars before it.
+function markAt(u, y) {
+  if (textMark(u, y)) return 1;
+  const a = y - ICON_Y0, h = u + 0.0088;
+  if (a > 0 && a < 0.036 && h >= 0) {
+    const peak = (ac, hw, hgt) => h <= hgt && Math.abs(a - ac) < hw * (1 - h / hgt);
+    const snow = Math.abs(h - 0.0098 - (a - 0.013) * 0.35) < 0.0009 && h < 0.0150;   // snow line across the big peak
+    if ((peak(0.013, 0.0125, 0.0176) && !snow) || peak(0.0262, 0.0088, 0.0112)) return 1;
   }
-  // three slanted speed bars below the word
-  if (y > 0.470 && y < 0.512 && Math.abs(u) < 0.0075) {
-    const s = y - 0.470 - (u + 0.0075) * 0.9;
-    if (s > 0 && s < 0.0285 && (s % 0.0098) < 0.0058) ink = 1;
+  if (Math.abs(u) < 0.0088) {
+    const s = y - BARS_Y0 - (u + 0.0088) * 0.9;
+    if (s > 0 && s < 0.0335 && (s % 0.0115) < 0.0068) return 1;
   }
-  return ink;
+  return 0;
 }
-function markInkAA(u, y) {
+function printInk(u, y) {
+  if (y < PANEL_Y0 + (u + PANEL_HW) * PANEL_LEAN || y > PANEL_Y1 + (u - PANEL_HW) * PANEL_LEAN) return 0;
+  return 1 - markAt(u, y);
+}
+function printInkAA(u, y) {
   const d = 0.00042;
-  return (markInk(u - d, y - d) + markInk(u + d, y - d) + markInk(u - d, y + d) + markInk(u + d, y + d) + 2 * markInk(u, y)) / 6;
+  return (printInk(u - d, y - d) + printInk(u + d, y - d) + printInk(u - d, y + d) + printInk(u + d, y + d) + 2 * printInk(u, y)) / 6;
 }
 const BANDS = [[0.2685, 0.2725], [0.2765, 0.2780], [0.672, 0.680]];
-const LABEL = [0.296, 0.313];
 
+// Anodised aluminium: turquoise dye, printed black marks, and the wear of a used axe — bare metal
+// along the two narrow edges and in long scratches, scuffed print, grime toward the spike.
 function shaftPaint(x, y, z, nx, ny, nz, o) {
   const side = x >= 0 ? 1 : -1, u = z * side;
-  const face = sstep(0.0128, 0.0108, Math.abs(z));
-  let ink = face * markInkAA(u, y);
+  const face = sstep(0.0125, 0.0113, Math.abs(z));
+  const ca = x / SHAFT_RX, sa = z / SHAFT_RZ;                        // position round the section
+  const n = fbm(x * 40 + 11, y * 14, z * 40) - 0.5, patch = fbm(ca * 1.3 + 7, y * 9 + 1.3, sa * 1.3 + 5.5) - 0.5;
+  const low = sstep(0.36, 0.10, y), ridge = sstep(0.0116, 0.0146, Math.abs(z));
+  // rubbed streaks and scratches run along the shaft: noise stretched in y
+  const st = 0.65 * vnoise(ca * 2.3 + 3.1, sa * 2.3 + 1.7, y * 7.5) + 0.35 * vnoise(ca * 4.6 + 8.3, sa * 4.6, y * 17 + 2.2);
+  const rub = sstep(0.62 - 0.12 * low - 0.16 * ridge, 0.86 - 0.08 * low, st);
+  const scr = sstep(0.76 - 0.08 * low, 0.87, vnoise(ca * 15 + 0.7, sa * 15 + 4.1, y * 5.5 + 9.9));
+  const bare = clamp(rub * (0.40 + 0.4 * ridge + 0.25 * low) + scr * 0.6, 0, 1);
+  let ink = face * printInkAA(u, y);
   for (const b of BANDS) if (y > b[0] && y < b[1]) ink = 1;
-  let red = 0;
-  if (y > LABEL[0] && y < LABEL[1]) red = sstep(0.0072, 0.0058, Math.abs(u)) * face;
-  const n = fbm(x * 40 + 11, y * 14, z * 40) - 0.5, scuff = Math.max(0, fbm(x * 300, y * 55 + 4, z * 300) - 0.62) * 2.2;
-  const worn = sstep(0.30, 0.262, y) * 0.25 + scuff;
-  let r = TEAL[0] * (1 + n * 0.25) + worn * 0.25, g = TEAL[1] * (1 + n * 0.25) + worn * 0.12, b = TEAL[2] * (1 + n * 0.25) + worn * 0.12;
-  let rough = 0.38 + n * 0.1 + worn * 0.1, metal = 0.45;
-  r = mix(r, LABEL_RED[0], red); g = mix(g, LABEL_RED[1], red); b = mix(b, LABEL_RED[2], red);
-  if (red > 0.5) { rough = 0.5; metal = 0.1; }
+  ink = clamp(ink * (1 - 0.55 * rub - 0.5 * scr - 0.12 * sstep(0.05, 0.25, patch)), 0, 1);   // print rubs off
+  const tone = 1 + n * 0.20 + patch * 0.22 - 0.20 * low * (0.6 + patch);
+  let r = TEAL[0] * tone, g = TEAL[1] * tone, b = TEAL[2] * tone, rough = 0.42 + n * 0.1, metal = 0.35;
   r = mix(r, INK[0], ink); g = mix(g, INK[1], ink); b = mix(b, INK[2], ink);
-  rough = mix(rough, 0.55, ink); metal = mix(metal, 0.05, ink);
+  rough = mix(rough, 0.6, ink); metal = mix(metal, 0.05, ink);
+  const al = 0.80 + (st - 0.5) * 0.3;
+  r = mix(r, ALU[0] * al, bare); g = mix(g, ALU[1] * al, bare); b = mix(b, ALU[2] * al, bare);
+  rough = mix(rough, 0.36, bare); metal = mix(metal, 0.95, bare);
   o[0] = r; o[1] = g; o[2] = b; o[3] = rough; o[4] = metal;
 }
 
 function gripPaint(x, y, z, nx, ny, nz, o) {
-  const rr = Math.hypot(x / SHAFT_RX, z / SHAFT_RZ);
-  const top = sstep(1.085, 1.14, rr), n = fbm(x * 220, y * 220, z * 220) - 0.5;
-  const c = mix(0.016, 0.042, top) * (1 + n * 0.5);
-  o[0] = c * 0.75; o[1] = c * 1.25; o[2] = c * 1.3; o[3] = 0.9 - top * 0.12; o[4] = 0;
+  const rr = Math.hypot(x / SHAFT_RX, z / SHAFT_RZ), e = Math.hypot(x, z) * (1 - 1 / rr);   // height above the shaft
+  const top = sstep(0.0014, 0.0021, e), n = fbm(x * 220, y * 220, z * 220) - 0.5, m = fbm(x * 50 + 3, y * 30, z * 50) - 0.5;
+  const c = mix(0.022, 0.052, top) * (1 + n * 0.5 + m * 0.5);          // ribs scuff paler than the grooves
+  o[0] = c * 1.12; o[1] = c; o[2] = c * 0.86; o[3] = 0.88 - top * 0.14; o[4] = 0;
+}
+
+// ── spike ────────────────────────────────────────────────────────────────
+// A flat forged blade in the plane of the head, with a clip-in hole; plan coordinates (z, y).
+const SPIKE_HOLE = { c: [0, 0.039], ra: 0.0046, rb: 0.0046 }, SPIKE_TOP = 0.066;
+const spikeHalfW = (y) => 0.0135 * Math.pow(clamp(y / 0.058, 0, 1), 0.74);
+const spikeHalfT = (y) => mix(0.0009, 0.0030, sstep(0, 0.05, y));
+function buildSpike(soup) {
+  const out = [], NS = 26;
+  const yAt = (i) => SPIKE_TOP * Math.pow(i / NS, 1.5);              // closer stations toward the point
+  for (let i = 0; i <= NS; i++) out.push([spikeHalfW(yAt(i)), yAt(i)]);
+  for (let i = NS; i >= 1; i--) out.push([-spikeHalfW(yAt(i)), yAt(i)]);
+  const C = 0.0005;
+  const rows = (H, O, L) => {
+    const r0 = C / L, r1 = 1 - C / L, rw = [[0, 1]], N = 7;
+    for (let k = 0; k <= N; k++) rw.push([mix(r0, r1, k / N), 0]);
+    rw.push([1, 1]);
+    return rw;
+  };
+  const place = (z, y, sd, rim) => { const h = spikeHalfT(y); return [sd * (rim ? Math.max(h - C, h * 0.4) : h), y, z]; };
+  rayPlate(soup, out, SPIKE_HOLE, 64, [[0, 0], [spikeHalfW(SPIKE_TOP), SPIKE_TOP], [-spikeHalfW(SPIKE_TOP), SPIKE_TOP]], rows, rows, place);
+}
+function spikePaint(x, y, z, nx, ny, nz, o) {
+  const face = sstep(0.75, 0.97, Math.abs(nx)), hd = Math.hypot(z - SPIKE_HOLE.c[0], y - SPIKE_HOLE.c[1]) - SPIKE_HOLE.ra;
+  const side = spikeHalfW(y) - Math.abs(z);
+  const edge = y > SPIKE_TOP + 0.001 ? 0.25 * (1 - sstep(0.4, 0.9, Math.abs(ny)))
+    : (1 - face) * 0.7 + face * (0.6 * sstep(0.0016, 0.0002, side) + 0.5 * sstep(0.0014, 0.0002, hd)) + 0.6 * sstep(0.02, 0.0, y);
+  const grime = 0.3 * sstep(0.003, 0.0008, hd) + 0.35 * sstep(0.058, 0.070, y) * sstep(0.080, 0.070, y);
+  wornSteel(y, z, x, 37 + (x > 0 ? 0 : 3), clamp(edge, 0, 1), grime, 0.92, o);
 }
 
 export function buildAxe() {
   const parts = [];
   // head plate with pick
-  { const s = new Soup(); extrudePlate(s, headProfile(), headHalfT, 0.0006); parts.push(s.build(steelPaint, 38)); }
+  { const s = new Soup(); buildHeadPlate(s); parts.push(s.build(headPaint, 38)); }
   // adze
-  { const s = new Soup(); buildAdze(s); parts.push(s.build(steelPaint, 40)); }
+  { const s = new Soup(); buildAdze(s); parts.push(s.build(adzePaint, 30)); }
   // socket collar under the head
   {
     const s = new Soup(), a = uniformAngles(24);
     s.loft([ovalRing(0.6865, SHAFT_RX + 0.0004, SHAFT_RZ + 0.0004, a), ovalRing(0.6885, SHAFT_RX + 0.0019, SHAFT_RZ + 0.0019, a),
       ovalRing(0.716, SHAFT_RX + 0.0019, SHAFT_RZ + 0.0019, a), ovalRing(0.7185, SHAFT_RX + 0.0004, SHAFT_RZ + 0.0004, a)]);
-    parts.push(s.build(steelPaint, 30));
+    parts.push(s.build((x, y, z, nx, ny, nz, o) => wornSteel(Math.atan2(z, x) * 0.013, y, 0, 5, 0.2, 0.2, 0.95, o), 30));
   }
   // anodised shaft, tessellated finely only where the markings need it
   {
     const ang = [];
-    const half = 0.78, nA = 14, nB = 5;
+    const half = 0.92, nA = 16, nB = 4;
     for (const c of [0, Math.PI]) {
       for (let i = 0; i < nA; i++) ang.push(c - half + 2 * half * i / nA);
       for (let i = 0; i < nB; i++) ang.push(c + half + (Math.PI - 2 * half) * i / nB);
     }
-    const ys = [];
-    for (let y = 0.25; y < 0.7201; y += 0.02) ys.push(y);
-    for (let y = 0.468; y < 0.5141; y += 0.0016) ys.push(y);
-    for (let y = TEXT_Y0 - 0.0014; y < TEXT_Y1 + 0.0015; y += 0.0014) ys.push(y);
-    for (let y = 0.630; y < 0.6551; y += 0.0016) ys.push(y);
-    for (const b of [...BANDS, LABEL]) ys.push(b[0] - 0.0002, b[0] + 0.0002, b[1] - 0.0002, b[1] + 0.0002);
-    ys.push(0.7215);
-    ys.sort((p, q) => p - q);
-    const rings = [];
-    let prev = -1;
-    for (const y of ys) { if (y - prev < 0.00025) continue; prev = y; rings.push(ovalRing(y, SHAFT_RX, SHAFT_RZ, ang)); }
+    const marks = [FERRULE_Y1 - 0.004, PANEL_Y0 - 0.002, PANEL_Y1 + 0.002, 0.7215];
+    for (const b of BANDS) marks.push(b[0] - 0.0002, b[0] + 0.0002, b[1] - 0.0002, b[1] + 0.0002);
+    const ys = fillSteps(marks, (y) => (y > PANEL_Y0 - 0.002 && y < PANEL_Y1 + 0.002 ? 0.0017 : 0.0052));
     const s = new Soup();
-    s.loft(rings);
+    s.loft(ys.map((y) => ovalRing(y, SHAFT_RX, SHAFT_RZ, ang)));
     parts.push(s.build(shaftPaint, 50));
   }
-  // rubber grip with ribs on the lower 20 cm
+  // rubber grip band with ribs
   {
-    const s = new Soup(), a = uniformAngles(20), rings = [];
-    const pitch = 0.008, prof = [[0, 0], [0.22, 1], [0.55, 1], [0.77, 0]];
+    const s = new Soup(), a = uniformAngles(22), rings = [];
+    const pitch = 0.0068, prof = [[0, 0], [0.22, 1], [0.58, 1], [0.80, 0]];
     rings.push(ovalRing(GRIP_Y0, SHAFT_RX + 0.0002, SHAFT_RZ + 0.0002, a));
-    for (let y = GRIP_Y0 + 0.001; y < GRIP_Y1 - 0.004; y += pitch) {
+    rings.push(ovalRing(GRIP_Y0 + 0.0022, SHAFT_RX + 0.0024, SHAFT_RZ + 0.0024, a));
+    for (let y = GRIP_Y0 + 0.0045; y < GRIP_Y1 - 0.006; y += pitch) {
       for (const [f, hgt] of prof) {
         const yy = y + f * pitch;
-        if (yy > GRIP_Y1 - 0.003) break;
-        const e = 0.0009 + 0.0010 * hgt;
+        if (yy > GRIP_Y1 - 0.0045) break;
+        const e = 0.0012 + 0.0011 * hgt;
         rings.push(ovalRing(yy, SHAFT_RX + e, SHAFT_RZ + e, a));
       }
     }
-    rings.push(ovalRing(GRIP_Y1 - 0.0025, SHAFT_RX + 0.0022, SHAFT_RZ + 0.0022, a));
+    rings.push(ovalRing(GRIP_Y1 - 0.0025, SHAFT_RX + 0.0024, SHAFT_RZ + 0.0024, a));
     rings.push(ovalRing(GRIP_Y1, SHAFT_RX + 0.0003, SHAFT_RZ + 0.0003, a));
     s.loft(rings);
     parts.push(s.build(gripPaint, 50));
   }
-  // steel ferrule + spike
+  // steel ferrule, its shoulder down to the blade, the rivet, and the spike
   {
-    const s = new Soup(), a = uniformAngles(16).map((t) => t + Math.PI / 16 * 0);
-    const e = 0.0013;
+    const s = new Soup(), a = uniformAngles(24), e = 0.0014;
     s.loft([
-      ovalRing(0.070, SHAFT_RX + 0.0002, SHAFT_RZ + 0.0002, a), ovalRing(0.0685, SHAFT_RX + e, SHAFT_RZ + e, a),
-      ovalRing(0.044, SHAFT_RX + e, SHAFT_RZ + e, a), ovalRing(0.041, SHAFT_RX - 0.0004, SHAFT_RZ - 0.0004, a),
-      ovalRing(0.032, 0.0088, 0.0135, a, 1.7), ovalRing(0.020, 0.0056, 0.0105, a, 1.35), ovalRing(0.009, 0.0027, 0.0058, a, 1.15),
-      ovalRing(0.0, 0.00012, 0.0003, a, 1.1),
+      ovalRing(FERRULE_Y1, SHAFT_RX + 0.0002, SHAFT_RZ + 0.0002, a), ovalRing(FERRULE_Y1 - 0.0014, SHAFT_RX + e, SHAFT_RZ + e, a),
+      ovalRing(FERRULE_Y0 + 0.002, SHAFT_RX + e, SHAFT_RZ + e, a), ovalRing(FERRULE_Y0, SHAFT_RX + 0.0003, SHAFT_RZ + 0.0003, a),
+      ovalRing(0.068, 0.0072, 0.0146, a, 2.6), ovalRing(0.062, 0.0040, 0.0138, a, 3.4), ovalRing(0.057, 0.0026, 0.0128, a, 4),
     ]);
-    parts.push(s.build(steelPaint, 28));
-    const r = new Soup();
-    uvSphere(r, [SHAFT_RX + e - 0.0008, 0.056, 0], 0.0026, 8, 5);
-    parts.push(r.build(steelPaint, 60));
-    const r2 = new Soup();
-    uvSphere(r2, [-(SHAFT_RX + e - 0.0008), 0.056, 0], 0.0026, 8, 5);
-    parts.push(r2.build(steelPaint, 60));
+    parts.push(s.build(spikePaint, 28));
+    for (const sd of [1, -1]) {
+      const r = new Soup();
+      uvSphere(r, [sd * (SHAFT_RX + e - 0.0012), 0.087, 0], 0.0033, 10, 6);
+      parts.push(r.build(spikePaint, 60));
+    }
+    const b = new Soup();
+    buildSpike(b);
+    parts.push(b.build(spikePaint, 34));
   }
   return combineParts(parts);
 }
