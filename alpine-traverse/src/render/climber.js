@@ -2,7 +2,7 @@
 // back from the grip, legs solved from the planted boots. Torso and head are
 // drawn only into the shadow map, so the shadow on the snow is complete.
 import * as THREE from 'three';
-import { BODY, POSE } from '../sim/player.js';
+import { BODY, POSE, STOOP_FWD, STOOP_DROP, stoopOf } from '../sim/player.js';
 import { COMMON, SURFACE } from './glsl.js';
 import { buildAxe, buildGloveOnAxe, buildLeftGlove, buildBoot, buildLimb, buildTorso, buildHead, HAND, BOOT } from './props.js';
 
@@ -123,11 +123,11 @@ export class Climber {
       this.object.add(m);
       return m;
     };
-    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.30, 0.055, 0.02], TROUSER = [0.022, 0.024, 0.03];
+    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.30, 0.055, 0.02], TROUSER = [0.034, 0.036, 0.044];
     this.axe = add(buildAxe());
     // Worn tan leather: keep the model's own shading variation, set the tone.
     const leather = (g) => {
-      const c = g.attributes.color, T = [0.37, 0.205, 0.115];
+      const c = g.attributes.color, T = [0.215, 0.115, 0.062];
       let n = 0, m = 0;
       for (let i = 0; i < c.count; i++) { const r = c.getX(i), b = c.getZ(i); if (r > b * 1.4) { m += r; n++; } }
       m = m / Math.max(n, 1) || 1;
@@ -160,6 +160,9 @@ export class Climber {
     const pel = v().set(p[0], p[1], p[2]);
     const shR = v().copy(pel).addScaledVector(up, BODY.spine).addScaledVector(right, BODY.shoulderHalf);
     const shL = v().copy(pel).addScaledVector(up, BODY.spine).addScaledVector(right, -BODY.shoulderHalf);
+    // The shoulders follow the head part of the way when the climber stoops to look down.
+    const st = stoopOf(p[P.HPITCH]) * 0.6, hy = p[P.HYAW];
+    for (const s of [shR, shL]) { s.x -= Math.sin(hy) * STOOP_FWD * st; s.z -= Math.cos(hy) * STOOP_FWD * st; s.y -= STOOP_DROP * st; }
 
     // Axe: spike at the tip, shaft toward the grip, pick along the stored heading.
     const tip = v().set(p[P.TIP], p[P.TIP + 1], p[P.TIP + 2]);

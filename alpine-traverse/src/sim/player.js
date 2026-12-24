@@ -26,6 +26,8 @@ export const POSE = {
 };
 
 const smooth = (t) => t * t * (3 - 2 * t);
+export const STOOP_FWD = 0.22, STOOP_DROP = 0.16;
+export const stoopOf = (pitch) => sstep(-28 * DEG, -76 * DEG, pitch);
 const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
 
 export class Player {
@@ -624,9 +626,12 @@ export class Player {
     // Head-local offset (0, camUp, -camFwd) rotated by pitch then yaw.
     const oy = BODY.camUp * cp + BODY.camFwd * sp;
     const oz = BODY.camUp * sp - BODY.camFwd * cp;
-    p[P.CAM] = nx + sy * oz;
-    p[P.CAM + 1] = ny + oy + this.bob + 0.0035 * amp * br;
-    p[P.CAM + 2] = nz + cy * oz;
+    // Looking down at the feet bends the neck and upper back: the head comes
+    // forward of the knees and lower. View only; reach is solved from the hips.
+    const stoop = stoopOf(this.headPitch);
+    p[P.CAM] = nx + sy * (oz - STOOP_FWD * stoop);
+    p[P.CAM + 1] = ny + oy - STOOP_DROP * stoop + this.bob + 0.0035 * amp * br;
+    p[P.CAM + 2] = nz + cy * (oz - STOOP_FWD * stoop);
     for (let s = 0; s < 2; s++) {
       const f = this.feet[s], o = s === 0 ? P.FL : P.FR;
       p[o] = f.x; p[o + 1] = f.y; p[o + 2] = f.z; p[o + 3] = f.yaw; p[o + 4] = f.pitch; p[o + 5] = f.roll;

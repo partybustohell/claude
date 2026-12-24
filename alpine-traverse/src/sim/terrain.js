@@ -90,7 +90,7 @@ function profile(u, z, ut) {
   } else {
     const s = u;
     const e = 0.6 * sstepInt(110, 300, s);
-    hs = 0.30 * sstep(0.2, 0.78, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
+    hs = 0.36 * sstep(0.17, 0.64, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
     hc = -(0.06 * s + 0.79 * sstepInt(0.5, 2.4, s)) + e;
     hp = -(0.03 * s + 0.82 * sstepInt(2.0, 4.2, s)) + e;
   }
