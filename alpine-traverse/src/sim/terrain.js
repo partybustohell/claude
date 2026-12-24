@@ -363,7 +363,8 @@ function snowForms(x, z, ut) {
     }
     if (n > 0) {
       // The pillows stand in the bank, not on it.
-      const bank = wc * crestBanks(x, z, au, side, lo) * (side > 0 ? 1 - bankGap(x, z, au) : 1), h2 = h * h, b2 = bank * bank;
+      // (Further on it is lower by a fifth, so that its shadow leaves the far margin of the strip.)
+      const bank = wc * crestBanks(x, z, au, side, lo) * (side > 0 ? (1 - bankGap(x, z, au)) * (1 - 0.22 * sstep(0.44, 0.6, au) * sstep(-9.3, -10.3, z) * sstep(-21, -20, z)) : 1), h2 = h * h, b2 = bank * bank;
       now = (h > 0 ? Math.sqrt(Math.sqrt(h2 * h2 + b2 * b2)) : h + bank) + wc * crestStrip(x, z, au);
     }
     h = lerp(was, now, n);

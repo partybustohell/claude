@@ -950,8 +950,31 @@ export class ImprintField {
         return (shd[k] * (1 - a) + shd[k + 1] * a) * (1 - b) + (shd[k + snx] * (1 - a) + shd[k + snx + 1] * a) * b;
       };
       const j0 = Math.max(jA, Math.floor((SZ0 + 0.1 - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((SZ1 - 0.1 - IMP.z0) / c));
+      // The trench up the bank is wider than the steps kicked in it: a hand's
+      // breadth either side the crust is crushed and glazed by knees, shafts and
+      // sliding boots, a finger or two below the snow beside it, its edge ragged.
+      // (Nothing nearer the line than MARGIN_IN: the kicked steps are as they were.)
+      const MARGIN_IN = 0.19;
       for (let j = j0; j <= j1; j++) {
-        const z = IMP.z0 + (j + 0.5) * c, t = tx[j], a = keep[j], row = j * nx, wz = faceW(z);
+        const z = IMP.z0 + (j + 0.5) * c, t = tx[j], row = j * nx, wm = sstep(-2.2, -2.9, z) * sstep(-6.4, -5.9, z);
+        if (wm <= 0) continue;
+        for (let side = -1; side <= 1; side += 2) {
+          const edge = 0.255 + 0.04 * noise2(z * 2.3 + side * 7.1, 3.3) + 0.018 * noise2(z * 7.7, 5.1 + side);
+          const iA = Math.floor((t + side * (side < 0 ? edge : MARGIN_IN) - IMP.x0) / c), iB = Math.ceil((t + side * (side < 0 ? MARGIN_IN : edge) - IMP.x0) / c);
+          for (let i = Math.max(1, iA); i <= Math.min(nx - 2, iB); i++) {
+            const x = IMP.x0 + (i + 0.5) * c, au = side * (x - t);
+            if (au <= MARGIN_IN) continue;
+            const w = wm * sstep(MARGIN_IN, MARGIN_IN + 0.025, au) * sstep(edge, edge - 0.035, au);
+            if (w <= 0) continue;
+            const k = row + i, d = -(0.011 + 0.013 * pads(x, z, 0.085, 0.11, 41, 0.3)) * w;
+            if (d < h[k]) h[k] = d;
+            if (0.9 * w > m[k]) m[k] = 0.9 * w;
+          }
+        }
+      }
+      for (let j = j0; j <= j1; j++) {
+        // (The lip above the face is nearly smooth: wind-packed, not scoured.)
+        const z = IMP.z0 + (j + 0.5) * c, t = tx[j], a = keep[j], row = j * nx, top = 1 - 0.8 * sstep(-4.9, -5.4, z), wz = faceW(z) * top;
         const iA = Math.max(2, Math.floor((t - 2.3 - IMP.x0) / c)), iB = Math.min(nx - 3, Math.ceil((t + 2.5 - IMP.x0) / c));
         for (let i = iA; i <= iB; i++) {
           const x = IMP.x0 + (i + 0.5) * c, u = x - t, au = u < 0 ? -u : u;
@@ -961,16 +984,13 @@ export class ImprintField {
           let side = (u < 0 ? sstep(2.3, 1.7, au) : sstep(2.5, 1.9, au)) * (au >= a + 0.12 ? 1 : sstep(a, a + 0.12, au));
           if (u > 0.6) { const rk = T.rockAt(x, z); if (rk > 0) side *= Math.max(0, 1 - rk * 3); }
           if (side <= 0) continue;
-          // Boldest on the face, which is climbed nose to the snow; less on the
-          // lip above it; none on the approach, which is seen from a distance.
-          const ws = side * shade(u, z) * sstep(-1.6, -2.4, z) * (1 - 0.55 * sstep(-4.7, -5.2, z));
+          // (Not on the approach, which is seen from a distance.)
+          const ws = side * shade(u, z) * sstep(-1.6, -2.4, z) * top;
           if (ws > 0) {
-            // Grains and crumbs of the crust, and the scales it breaks into.
+            // The scales the crust breaks into, a few fingers across, with open joints.
             worley(x / 0.047 + 2.5, z / 0.058 - 6.5, w3);
             const jn = w3[1] - w3[0];
-            // (Bold: under the open sky alone, relief a few millimetres high does not show.)
-            const gr = (hash2(i, j) - 0.5) * 0.022 + 0.016 * noise2(x * 61 + 1.7, z * 61) + (w3[2] - 0.5) * 0.022 * sstep(0, 0.2, jn) - 0.008 * sstep(0.14, 0, jn);
-            h[row + i] = cur + ws * gr;
+            h[row + i] = cur + ws * ((w3[2] - 0.5) * 0.011 * sstep(0, 0.2, jn) - 0.005 * sstep(0.14, 0, jn));
           }
           const g = wz * side;
           if (g <= 0) continue;
@@ -979,12 +999,12 @@ export class ImprintField {
           const ph = T.height(x, z) / 0.078 + 0.9 * noise2(x * 0.8 + 3.1, z * 0.8 - 1.7) + 0.22 * noise2(x * 2.9 + 1.3, z * 2.9 + 5.5);
           const k0 = Math.floor(ph), f = ph - k0, ak = hash2(k0, 77);
           const patch = 0.4 + 0.6 * sstep(-0.3, 0.3, noise2(x * 1.3 - 4.4, z * 1.3 + 8.1));
-          let r = (0.012 + 0.034 * ak * ak) * patch * ((f < 0.2 ? sstep(0, 0.2, f) : 1 - (f - 0.2) / 0.8) - 0.45);
+          let r = (0.008 + 0.028 * ak * ak) * patch * ((f < 0.2 ? sstep(0, 0.2, f) : 1 - (f - 0.2) / 0.8) - 0.45);
           // Thin sheets within each layer.
           // (They come and go, and wander: never a run of even lines.)
           let f2 = ph * 2.1 + 1.1 * noise2(x * 2.3 - 2.2, z * 2.3 + 0.7) + 0.35 * noise2(x * 7.1 + 5.2, z * 7.1 - 3.3);
           f2 -= Math.floor(f2);
-          r += 0.013 * sstep(-0.35, 0.25, noise2(x * 1.7 + 31.3, z * 2.6 - 17.1)) * ((f2 < 0.25 ? f2 / 0.25 : (1 - f2) / 0.75) - 0.5);
+          r += 0.008 * sstep(-0.35, 0.25, noise2(x * 1.7 + 31.3, z * 2.6 - 17.1)) * ((f2 < 0.25 ? f2 / 0.25 : (1 - f2) / 0.75) - 0.5);
           // Windows scoured through the top layer, and here and there through the next.
           const wn = noise2(x * 1.9 + 11.3, z * 1.5 - 4.9) + 0.3 * noise2(x * 5.3 - 2.2, z * 5.3 + 7.1);
           if (wn > 0.16) r -= 0.016 * sstep(0.16, 0.2, wn) + 0.013 * sstep(0.46, 0.5, wn);
@@ -1069,7 +1089,7 @@ export class ImprintField {
       const j = Math.floor((z - IMP.z0) / c), t = tx[j], a = keep[j];
       const r1 = rc(), r2 = rc(), r3 = rc(), r4 = rc(), r5 = rc(), r6 = rc(), r7 = rc();
       const left = r2 < 0.8;
-      if (r1 > (left ? 0.45 : 0.15)) continue;
+      if (r1 > (left ? 0.45 : 0.15) * (1 - 0.8 * sstep(-4.9, -5.4, z))) continue; // few on the lip
       const pa = 0.025 + 0.06 * r3 * r3 + (r4 < 0.1 ? 0.04 : 0), pb = pa * (0.55 + 0.4 * r5), R = Math.hypot(pa, pb);
       const off = (left ? a : Math.max(a, AXE_BAND)) + R + (left ? 0.45 : 0.35) * r6 * r6;
       const x = t + (left ? -off : off);
