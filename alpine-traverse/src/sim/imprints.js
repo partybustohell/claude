@@ -483,7 +483,7 @@ export class ImprintField {
       const a = deco.range(0.09, 0.17);
       if (wStart > 0.5) this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.06, 0.06), a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), 0, deco.range(-0.12, 0.12), deco.range(-0.12, 0.12), deco() * 1000, 0.016, lvl);
       // Up the bank and on the crest the fill is drifted crumbs, no higher than the floor of the groove.
-      else this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.08, 0.08), a * 0.8, a * deco.range(0.5, 0.8), deco.range(-1.5, 1.5), 0, deco.range(-0.08, 0.08), deco.range(-0.08, 0.08), deco() * 1000, 0.05, Math.min(lvl, -0.07 * (1 - wStart) + 0.02 * sstep(-5.0, -5.9, z)), true);
+      else this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.08, 0.08), a * 0.8, a * deco.range(0.5, 0.8), deco.range(-1.5, 1.5), 0, deco.range(-0.08, 0.08), deco.range(-0.08, 0.08), deco() * 1000, 0.05, Math.min(lvl, -0.07 * (1 - wStart) + 0.02 * sstep(-5.0, -5.9, z)));
     }
     // Trampled stopping place.
     for (let n = 0; n < 26; n++) {
@@ -832,6 +832,14 @@ export class ImprintField {
           // Over them the wind crust lies in broad plates with curved edges, a finger thick.
           if (off > 0.02) { const sw = noise2(x * 3.1 + 2.7, z * 2.3 - 6.1); r += off * (0.012 * ((sw < 0 ? -sw : sw) - 0.25) + 0.014 * (pads(x, z, 0.5, 0.62, 41, 0.6) - 0.45)); }
         }
+        // Up the steep bank the wind-packed snow shows its layers: faint
+        // ledges along the slope, a hand apart.
+        const wL = wBank > 0.05 ? wBank * sstep(-3.1, -3.5, z) * sstep(-5.6, -5.3, z) : 0;
+        if (wL > 0.02) {
+          let ph = T.height(x, z) / 0.07 + 0.5 * noise2(x * 0.8 + 3.1, z * 0.8 - 1.7);
+          ph -= Math.floor(ph);
+          r += wL * 0.004 * ((ph < 0.25 ? ph / 0.25 : (1 - ph) / 0.75) - 0.5);
+        }
         // Sastrugi: long ridges a hand apart, each with a steep face away from the sun.
         const sa = sstep(-0.12, 0.3, p1 + 0.25 * p2) * (u > 0 ? 1 : 0.55 + 0.45 * wCrest);
         if (sa > 0) {
@@ -840,7 +848,8 @@ export class ImprintField {
           r += sa * (1 + 0.8 * wBank) * (0.0035 + 0.003 * (0.5 + 0.5 * p2)) * ((ph < 0.22 ? ph / 0.22 : (1 - ph) / 0.78) - 0.45);
         }
         // Broken wind crust: plates a hand or two across, tilted, with open joints.
-        const pl = sstep(0.08, 0.4, -p1 + 0.3 * p2) * (u < 0 ? 1 : 0.45) * (0.4 + 0.6 * wStart + 0.3 * wBank);
+        // (Hardly any on the smooth drift and bench at the start.)
+        const pl = sstep(0.08, 0.4, -p1 + 0.3 * p2) * (u < 0 ? 1 : 0.45) * (0.4 + 0.6 * wStart + 0.3 * wBank) * (1 - 0.75 * wT);
         if (pl > 0) {
           worley(x / 0.17 + 9.5, z / 0.21 - 4.5, w3);
           const e = w3[1] - w3[0];
