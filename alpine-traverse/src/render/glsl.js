@@ -135,21 +135,41 @@ vec3 hazeColor(vec3 d) {
   float cg = dot(normalize(vec3(d.x, max(d.y, 0.), d.z)), uSunDir);
   return vec3(.30, .38, .50) * (1. - .12 * cg) + vec3(.22, .14, .06) * pow(max(cg, 0.), 3.);
 }
+// The air is of two kinds. At the height of the crest and above it is thin and
+// clear, so distant sunlit summits keep their colour; its density falls slowly
+// with height. Below lies the haze that fills the valleys: its density doubles
+// every 200 m down, so a sight line into the basin gathers it quickly, valley
+// floors and the lower flanks of the mountains stand in a blue layer, and the
+// far end of a valley is lost in it. The layer is integrated exactly along the
+// sight line (density exp(-y / HAZE_H): one exponential). HAZE_K is its
+// extinction at the height of the crest, which the climber never leaves by
+// more than a few metres.
 // lit: how much of the air along the view is in sunlight. Air in the shadow
 // of the mountains only scatters skylight: darker and distinctly blue, and a
-// path has to be nearly all in the sun before it stops looking shaded.
+// path has to be nearly all in the sun before it stops looking shaded. The
+// valley layer lies mostly in the mountains' shadow under this low sun and is
+// lit from above: a deep blue-grey, paler and greyer where the sun gets into it.
+const float HAZE_A = 1. / 9000.;  // extinction of the clear air at 1040 m below the crest, 1/m
+const float HAZE_H = 300.;        // e-folding height of the valley layer, m
+const float HAZE_K = 3.2e-5;      // its extinction at the crest, 1/m
+const vec3 HAZE_VAL = vec3(.134, .193, .272), HAZE_VAL_SUN = vec3(.172, .230, .308);
 vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
   vec3 v = wp - cam;
-  float dist = length(v);
-  float h = (cam.y + wp.y) * .5;
-  float dens = exp(-max(h + 1040., 0.) / 1300.);
-  float t = 1. - exp(-dist * dens / 4000.);
+  float dist = max(length(v), 1e-4);
   vec3 d = v / dist;
+  // Clear air: the density at the mean height of the path (1 / (1 + x + ...) is exp(-x)).
+  float x = max((cam.y + wp.y) * .5 + 1040., 0.) * (1. / 1300.);
+  float ta = dist * HAZE_A / (1. + x * (1. + x * (.5 + x * .1667)));
+  // Valley layer: integral of exp(-y / HAZE_H) from the eye to the point.
+  float u = clamp(v.y * (1. / HAZE_H), -12., 12.);
+  float tv = dist * HAZE_K * (abs(u) > 1e-3 ? (1. - exp(-u)) / u : 1.);
+  float t = 1. - exp(-(ta + tv));
   lit = clamp(lit, 0., 1.);
   lit *= lit * lit;
   vec3 hz = mix(vec3(.075, .150, .270), hazeColor(d), lit);
   // The longest level paths in sunlit air end in the colour of the sky at the horizon.
-  hz = mix(hz, skyBase(vec3(d.x, .02, d.z)), smoothstep(.70, 1., t) * lit * smoothstep(-.16, -.03, d.y));
+  hz = mix(hz, skyBase(vec3(d.x, .02, d.z)), smoothstep(1.2, 4., ta) * lit * smoothstep(-.16, -.03, d.y));
+  hz = mix(hz, mix(HAZE_VAL, HAZE_VAL_SUN, lit), tv / max(ta + tv, 1e-6));
   return mix(col, hz, t);
 }
 vec3 applyHaze(vec3 col, vec3 wp, vec3 cam) { return applyHaze(col, wp, cam, 1.); }
