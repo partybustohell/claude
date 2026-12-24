@@ -998,7 +998,48 @@ export function localHeight(x, z) {
 // simulation never leaves the baked near region.
 
 let DEM = null;
-export function setDem(d) { DEM = d; }
+
+// The basin left of the route, reshaped where the data is read (the files in
+// public/dem keep the surveyed heights). Two smooth cuts, neither of which
+// touches anything within 300 m of the route or raises any ground:
+//  - the cirque under the pyramid: ground between the basin floor and the top
+//    of the wall's lower band is lowered, most where the wall's foot was, so
+//    the floor runs further out as a snow apron and the wall above it stands
+//    steeper; ground above CIRQUE.top keeps its height, so summits and the
+//    skyline stay where they are;
+//  - a trough from the basin out to the trunk glacier, toward 74 degrees left
+//    of the route: the ridge that closed the basin on that side is cut down
+//    to a floor that falls with distance, narrower on the pyramid's side so
+//    that the pyramid's west flank and the range beyond it stand.
+const CIRQUE = { floor: -800, foot: -240, top: 160, cut: 260, cx: -1050, cz: -1550, rx: 1900, rz: 1450 };
+const TROUGH = { x: -600, z: -170, dx: -0.961262, dz: -0.275637, floor: -850, fall: 0.12 };
+export function basinSculpt(x, z, h) {
+  const guard = sstep(300, 750, Math.hypot(x, z + 30));
+  if (guard <= 0) return h;
+  const C = CIRQUE, ex = (x - C.cx) / C.rx, ez = (z - C.cz) / C.rz;
+  const mc = (1 - sstep(0.55, 1, ex * ex + ez * ez)) * sstep(250, -350, x) * guard;
+  if (mc > 0 && h > C.floor && h < C.top) h -= mc * C.cut * (h < C.foot ? Math.pow(sstep(C.floor, C.foot, h), 0.8) : 1 - sstep(C.foot, C.top, h));
+  const R = TROUGH, rx = x - R.x, rz = z - R.z, s = rx * R.dx + rz * R.dz;
+  if (s <= 200 || s >= 9000) return h;
+  const c = rx * R.dz - rz * R.dx, north = c < 0; // the pyramid's side
+  const q = north ? sstep(1500, 6000, s) : sstep(800, 5000, s);
+  const r0 = north ? 250 + 350 * q : 350 + 550 * q, wd = north ? 550 + 350 * q : 700 + 500 * q;
+  const w = (1 - sstep(r0, r0 + wd, Math.abs(c))) * sstep(200, 900, s) * (1 - sstep(7400, 9000, s)) * guard;
+  if (w <= 0) return h;
+  const t = Math.max(s - 500, 0), over = h - (R.floor - R.fall * t * t / (t + 800));
+  // What stands above the floor, rounded where it meets it; a little of the
+  // old relief is left on the floor.
+  return h - 0.85 * w * 0.5 * (over + Math.sqrt(over * over + 3600));
+}
+function sculptGrid(g) {
+  const i0 = Math.max(0, Math.floor((-10200 - g.x0) / g.cell)), i1 = Math.min(g.n - 1, Math.ceil((900 - g.x0) / g.cell));
+  const j0 = Math.max(0, Math.floor((-5400 - g.z0) / g.cell)), j1 = Math.min(g.n - 1, Math.ceil((2400 - g.z0) / g.cell));
+  for (let j = j0; j <= j1; j++) for (let i = i0, k = j * g.n + i0; i <= i1; i++, k++) g.h[k] = basinSculpt(g.x0 + i * g.cell, g.z0 + j * g.cell, g.h[k]);
+}
+export function setDem(d) {
+  if (d && !d.sculpted) { sculptGrid(d.inner); sculptGrid(d.outer); d.sculpted = true; }
+  DEM = d;
+}
 export const getDem = () => DEM;
 export const DEM_BLEND = 130; // metres outside the near region over which the data takes over
 
