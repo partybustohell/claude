@@ -173,6 +173,10 @@ async function waitFor(url, ms = 20000) {
   throw new Error('dev server did not start: ' + url);
 }
 
+// The dev server reloads every open page when any project file changes. A render must not be cut short
+// by someone else saving a file, so the page gets an empty stand-in for Vite's reload client.
+const noReload = (page) => page.route('**/@vite/client', (route) => route.fulfill({ contentType: 'application/javascript', body: '' }));
+
 async function main() {
   let server = null, base = URL_BASE;
   if (!base) {
@@ -188,6 +192,7 @@ async function main() {
     const problems = [];
     page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`); });
     page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
+    await noReload(page);
     await page.goto(pageUrl);
     await page.waitForFunction(() => typeof window.renderOffline === 'function');
 
@@ -468,6 +473,7 @@ async function main() {
     const lprob = [];
     lp.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') lprob.push(`${m.type()}: ${m.text()}`); });
     lp.on('pageerror', (e) => lprob.push('pageerror: ' + e.message));
+    await noReload(lp);
     await lp.goto(pageUrl);
     await lp.waitForFunction(() => typeof window.realtimeTest === 'function');
     const rt = await lp.evaluate(() => window.realtimeTest(5));
