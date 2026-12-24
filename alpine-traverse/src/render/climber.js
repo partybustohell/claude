@@ -301,8 +301,8 @@ export class Climber {
     this.foreR = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST } }));
     this.upperR = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006 }));
     // Same sleeves on both arms: the left one shows at the frame edge when looking down.
-    this.foreL = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST } }));
-    this.upperL = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006 }));
+    this.foreL = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, mirror: true, band: { from: 0.74, to: 0.93, color: RUST } }));
+    this.upperL = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006, mirror: true }));
     this.boots = [add(buildBoot(-1)), add(buildBoot(1))];
     this.thigh = [0, 1].map(() => add(buildLimb(BODY.thigh, 0.082, 0.064, TROUSER, 0.85, { wrinkle: 0.005 })));
     this.shin = [0, 1].map(() => add(buildLimb(BODY.shin, 0.064, 0.052, TROUSER, 0.85, { wrinkle: 0.005 })));
