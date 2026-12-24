@@ -12,10 +12,11 @@ import { setDem } from './sim/terrain.js';
 const params = new URLSearchParams(location.search);
 const canvas = document.getElementById('view');
 const quality = params.get('q') || 'high';
+// post: the camera pass (lens, exposure blur, sensor, response) that develops the frame; without it every material does its own.
 const Q = {
-  low: { clipN: 128, staticN: 192, farN: 256, shadowSize: 1024, msaa: false },
-  medium: { clipN: 160, staticN: 256, farN: 384, shadowSize: 2048, msaa: true },
-  high: { clipN: 192, staticN: 256, farN: 512, shadowSize: 2048, msaa: true },
+  low: { clipN: 128, staticN: 192, farN: 256, shadowSize: 1024, msaa: false, post: false },
+  medium: { clipN: 160, staticN: 256, farN: 384, shadowSize: 2048, msaa: true, post: true },
+  high: { clipN: 192, staticN: 256, farN: 512, shadowSize: 2048, msaa: true, post: true },
 }[quality] || {};
 
 function fit() {
@@ -32,7 +33,7 @@ const t0 = performance.now();
 const assets = await loadAssets();
 setDem(assets.dem);
 const world = new World();
-const gfx = new Gfx(canvas, world, { ...Q, assets });
+const gfx = new Gfx(canvas, world, { ...Q, assets, mblur: params.get('mblur') !== '0' }); // ?mblur=0: no exposure blur
 const input = new Input(canvas);
 const inp = makeInput();
 let [cw, ch] = fit();
@@ -53,7 +54,14 @@ const loadExtras = async () => {
 };
 
 const prev = new Float64Array(POSE.SIZE), cur = new Float64Array(POSE.SIZE), mix = new Float64Array(POSE.SIZE);
-cur.set(world.player.pose); prev.set(cur);
+// Exposure blur (gfx.js) needs the pose one film frame, 1/60 s, before the one
+// drawn, in simulation time: a frame then looks the same whatever was drawn
+// before it and however fast the display runs. past[k]: the pose k + 1 ticks before prev.
+const LAG = Math.max(1, Math.round(TICK_RATE / 60));
+const past = Array.from({ length: LAG }, () => new Float64Array(POSE.SIZE)), mixE = new Float64Array(POSE.SIZE);
+// After a jump (start, reset) nothing has moved yet.
+const settle = () => { cur.set(world.player.pose); prev.set(cur); for (const p of past) p.set(cur); };
+settle();
 
 let replay = null, recorder = null, manual = false, acc = 0, last = performance.now();
 const stats = { frames: 0, frameMs: [], dt: [], simTicks: 0 };
@@ -61,7 +69,7 @@ const perf = params.has('perf');
 
 function startReplay(data) {
   world.reset();
-  cur.set(world.player.pose); prev.set(cur);
+  settle();
   for (const e of extras) if (e.onReset) e.onReset();
   replay = new ReplayPlayer(data);
   input.activity = false;
@@ -81,6 +89,8 @@ function tick() {
   if (!replay) input.sample(inp);
   input.activity = false;
   if (recorder) recorder.push(inp);
+  for (let k = LAG - 1; k > 0; k--) past[k].set(past[k - 1]);
+  past[0].set(prev);
   prev.set(cur);
   world.step(inp);
   cur.set(world.player.pose);
@@ -91,13 +101,14 @@ function tick() {
     if (audio) audio.event(e);
     for (const x of extras) if (x.onEvent) x.onEvent(e, world);
   }
-  if (didReset) { prev.set(cur); for (const x of extras) if (x.onReset) x.onReset(); }
+  if (didReset) { settle(); for (const x of extras) if (x.onReset) x.onReset(); }
   for (const x of extras) if (x.onTick) x.onTick(world); // snowfx
 }
 
 function draw(alpha, dt) {
-  for (let i = 0; i < POSE.SIZE; i++) mix[i] = prev[i] + (cur[i] - prev[i]) * alpha;
-  gfx.render(mix, dt);
+  const e0 = past[LAG - 1], e1 = LAG > 1 ? past[LAG - 2] : prev; // LAG ticks before prev and cur
+  for (let i = 0; i < POSE.SIZE; i++) { mix[i] = prev[i] + (cur[i] - prev[i]) * alpha; mixE[i] = e0[i] + (e1[i] - e0[i]) * alpha; }
+  gfx.render(mix, dt, mixE);
   if (audio && audio.running) {
     const p = world.player;
     audio.update(dt, {
@@ -132,7 +143,7 @@ function frame(now) {
 input.onKey = (e) => {
   if (e.code === 'KeyP') loadReplay('reference').then(startReplay);
   else if (e.code === 'F9') {
-    if (!recorder) { world.reset(); cur.set(world.player.pose); prev.set(cur); recorder = new Recorder(TICK_RATE); document.title = 'Alpine Traverse (recording)'; }
+    if (!recorder) { world.reset(); settle(); recorder = new Recorder(TICK_RATE); document.title = 'Alpine Traverse (recording)'; }
     else {
       const blob = new Blob([JSON.stringify(recorder.toJSON())], { type: 'application/json' });
       const a = document.createElement('a');
