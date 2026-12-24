@@ -810,8 +810,8 @@ function rockOver(x, z, h) {
       // Chips fallen from the wall lie on the snow within a pace of its foot,
       // in patches: a few hundredths of rock value mark where (render only).
       const dv = faceXL(z) - x;
-      if (dv > -0.25 && dv < 0.7) {
-        const cz = 0.045 * sstep(0.7, 0.15, dv) * sstep(BT.zf + 0.5, BT.zf + 1.0, z - SUN_SH * (x - BT.x0)) * sstep(0.2, 0.7, roofAt(x + dv + 0.2, z) - h) * sstep(0.22, 0.45, noise2(x * 2.3 + 3.7, z * 2.3 - 8.1));
+      if (dv > -0.25 && dv < 0.9) {
+        const cz = 0.045 * sstep(0.9, 0.3, dv) * sstep(BT.zf + 0.5, BT.zf + 1.0, z - SUN_SH * (x - BT.x0)) * sstep(0.2, 0.7, roofAt(x + dv + 0.2, z) - h) * sstep(0.22, 0.45, noise2(x * 2.3 + 3.7, z * 2.3 - 8.1));
         if (cz > _rock) _rock = cz;
       }
     }

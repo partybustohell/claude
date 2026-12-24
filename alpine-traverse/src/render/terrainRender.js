@@ -220,14 +220,18 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
   if (bare <= 0.) {
     // Chips of rock fallen from the wall lie on the snow at its foot: the
     // rock value marks that strip with a few hundredths.
-    float dens = smoothstep(.012, .04, rockAmt) * (1. - smoothstep(.07, .12, rockAmt));
+    float dens = smoothstep(.012, .04, rockAmt) * (1. - smoothstep(.07, .12, rockAmt)) * smoothstep(.5, .78, N.y);
     if (dens <= 0. || wp.z < -12.) return vec3(0.);
-    vec2 g = wp.xz * 8.5, c = floor(g), f = fract(g);
-    float h1 = hash12(c + 3.3), h2 = hash12(c + 37.1), h3 = hash12(c + 71.7);
-    float r = .08 + .24 * h1 * h1, w = px * 8.5;
-    vec2 q = (f - (.3 + .4 * vec2(h2, h3))) * vec2(1., .65 + .7 * h3);
-    rk = step(1. - .6 * dens, hash12(c + 11.9)) * (1. - smoothstep(r - w, r + w, length(q))) * clamp(2. * r / w, 0., 1.);
-    return vec3(.05, .043, .038);
+    // Two sizes: a scatter of crumbs and fewer pieces the size of a fist.
+    for (int i = 0; i < 2; i++) {
+      float sc = i == 0 ? 21. : 9.;
+      vec2 g = wp.xz * sc + float(i) * 17.3, c = floor(g), f = fract(g);
+      float h1 = hash12(c + 3.3), h2 = hash12(c + 37.1), h3 = hash12(c + 71.7);
+      float r = .12 + .2 * h1, w = px * sc;
+      vec2 q = (f - (.34 + .32 * vec2(h2, h3))) * vec2(1., .7 + .6 * h3);
+      rk = max(rk, step(1. - (i == 0 ? .5 : .28) * dens, hash12(c + 11.9)) * (1. - smoothstep(r - w, r + w, length(q))) * clamp(2. * r / w, 0., 1.));
+    }
+    return vec3(.06, .052, .046);
   }
   const vec3 LW = vec3(.3, .5, .2);
   vec3 bw = abs(N); bw *= bw; bw *= bw; bw /= bw.x + bw.y + bw.z;
