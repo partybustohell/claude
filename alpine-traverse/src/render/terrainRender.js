@@ -150,11 +150,11 @@ const float SNOW_FORM = .35;   // how much less of it reaches the steep sides of
 const vec3 SNOW_GRAIN = vec3(1.6, .8, .6); // how strongly ripples and crust, the scanned grain, and the walls of prints show by the sky's light in shadow
 const vec3 PACK_SHADE = vec3(.88, .95, 1.0); // trodden snow in shadow against loose snow
 const vec2 TRENCH_OCC = vec2(.25, .42); // sky lost on the floor of the trodden line, and the least any hollow keeps
-const float TRENCH_LIFT = .40; // the trodden line in a wide shadow, seen from some metres off: how much more of the sky's light it shows than its walls, shaded one by one, add up to
+const float TRENCH_LIFT = .25; // the trodden line in a wide shadow: how much more of the sky's light it shows than its walls and prints, shaded one by one, add up to
 const vec2 SNOW_SELF = vec2(.15, .55); // sun on the modelled surface (as it comes out of SNOW_SUN) from which grazing snow counts as in its own shade, and where that ends
 const float SNOW_BACK = .14;   // light thrown into a shadow by sunlit snow around it, as a share of uBounce
 const float SNOW_CUT = 6.0;   // as much again, times this, on the floor of a trench cut into the ground
-const float SNOW_RUT = .5;    // and times this on the trodden strip where sunlit banks stand a metre or two either side
+const float SNOW_RUT = 1.0;   // and times this on the trodden strip where sunlit banks stand a metre or two either side
 const float SNOW_FILL = .10;   // sunlight that reaches a shadow a hand wide through and across the lit snow around it, as a share of uSunCol
 const float SNOW_FILLW = .10;  // the same for a shadow a stride wide
 const vec3 SNOW_FILLC = vec3(1., .93, .80); // its colour against the sun's
@@ -565,12 +565,12 @@ void main() {
   vec3 Lopen = normalize(vec3(-uSunDir.x, 1.1, -uSunDir.z));
   float tilt = -dot(micro * (.45 * SNOW_GRAIN.x) + (texS - .7 * texF) * SNOW_GRAIN.y, Lopen.xz) * (snowHere * rough) + SNOW_GRAIN.z * dot(Nm - Nb, Lopen);
   ambK *= 1. + clamp(tilt, -.55, .55) * inShade;
-  // From a few metres off the trodden line is a band a few pixels wide, and
-  // the terms above, which darken each wall of each print for its facing, add
-  // up to a band darker than the film's (measured at 8 s and 10 s). Close to,
-  // where floor and walls are seen apart, nothing is changed. It applies in a
-  // wide shadow only; between sunlit banks the strip is lit by them (below).
-  ambK *= 1. + TRENCH_LIFT * trench * inShade * (1. - litA) * smoothstep(2.5, 6., dist);
+  // The terms above darken each wall of each print in the trodden line for
+  // its facing, and together they make the line in a wide shadow darker than
+  // the film's (boxes inside it at 8 s and 10 s): the walls stand a hand apart
+  // and light one another. This gives some of it back. Between sunlit banks
+  // the strip is lit by them instead (below).
+  ambK *= 1. + TRENCH_LIFT * trench * inShade * (1. - litA);
   // What it gets besides is the light of sunlit snow around it: little in a
   // wide shadow, a good deal on the floor of a trench cut into the ground (the
   // baked sky visibility is low there), whose other wall stands in the sun.
