@@ -19,12 +19,14 @@ attribute vec3 color;
 attribute vec2 pbr;
 attribute vec4 fab;
 uniform float uHasFab;
-varying vec3 vWorld;
-varying vec3 vNormal;
-varying vec3 vColor;
-varying vec2 vPbr;
-varying vec3 vObj;
-varying vec4 vFab;
+// centroid: with multisampling a pixel whose centre lies off the triangle would otherwise extrapolate
+// these, by metres on a face seen edge-on, and a spot in shade would light up as a single hot texel
+centroid varying vec3 vWorld;
+centroid varying vec3 vNormal;
+centroid varying vec3 vColor;
+centroid varying vec2 vPbr;
+centroid varying vec3 vObj;
+centroid varying vec4 vFab;
 void main() {
   mat4 m = modelMatrix;
   #ifdef USE_INSTANCING
@@ -46,19 +48,19 @@ ${COMMON}
 ${SURFACE}
 uniform float uFade;
 uniform float uSnowy;
-varying vec3 vWorld;
-varying vec3 vNormal;
-varying vec3 vColor;
-varying vec2 vPbr;
-varying vec3 vObj;
-varying vec4 vFab;
+centroid varying vec3 vWorld;
+centroid varying vec3 vNormal;
+centroid varying vec3 vColor;
+centroid varying vec2 vPbr;
+centroid varying vec3 vObj;
+centroid varying vec4 vFab;
 
 // Woven cloth reads darker and less saturated than its nominal colour: threads shadow each
 // other and their surface scatters a little colourless light.
 const float CLOTH_SELF = .5, CLOTH_SAT = 1.;
 // Extra sky light and light off the sunlit slopes on shell cloth standing in shade.
 const vec2 OPEN_SHADE = vec2(1.5, .22);
-const float HIDE_SHADE = .5;
+const float HIDE_SHADE = .3;
 
 // Tilt the normal by a height field h (metres) known only per fragment (after M. Mikkelsen,
 // "Bump mapping unparametrized surfaces on the GPU").
@@ -67,7 +69,10 @@ vec3 bumpN(vec3 N, vec3 p, float h) {
   vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
   float det = dot(dpx, r1);
   vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
-  return normalize(abs(det) * N - g);
+  // seen edge-on, or on a sliver of a triangle, det and g vanish together: keep the plain normal
+  vec3 n = abs(det) * N - g;
+  float l = length(n);
+  return l > 0. ? n / l : N;
 }
 
 // What a glossy surface mirrors: sky with the glow round the sun above, snow below.
@@ -139,7 +144,7 @@ void main() {
       * (1. + grid * .045 + weave * .08 + fibre * mix(.26, .12, shell));
     float selfSh = mix(.7, CLOTH_SELF, shell);
     yarnCol = yarn;
-    alb = yarn * selfSh + mix(.02, .006, shell);
+    alb = yarn * selfSh + mix(.009, .006, shell);
     yarnAmb = yarn * (1. - selfSh) + .035 * (1. - shell);   // the nap of a softshell also scatters skylight
     // two rows of topstitching beside every seam
     float sw = fwidth(seam) + 1e-4;
@@ -201,7 +206,7 @@ void main() {
     col += alb * uSunCol * shw * max(wrap - lam, 0.) * .5;
     // fibres catch the light at grazing angles
     float fz = pow(clamp(1. - nv, 0., 1.), 3.);
-    vec3 sheen = mix(alb, vec3(dot(alb, vec3(.3, .5, .2))), mix(.3, .12, shell)) * 1.5 + mix(.025, .008, shell);
+    vec3 sheen = mix(alb, vec3(dot(alb, vec3(.3, .5, .2))), mix(.3, .12, shell)) * 1.5 + mix(.012, .008, shell);
     vec3 ambE = uSkyAmb * (.55 + .45 * N.y) + uBounce * mix(.18, 1., lit) * (.5 - .5 * N.y);
     col += sheen * fz * (uSunCol * shw * (.25 + .75 * wrap) + ambE * s.ao) * mix(.3, .6, shell);
     col += yarnAmb * ambE * s.ao;
@@ -313,7 +318,7 @@ export class Climber {
       return m;
     };
     // Trousers are the same dark softshell grey as the hem modelled on the boots.
-    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.31, 0.042, 0.019], CUFF = [0.21, 0.032, 0.020], TROUSER = [0.10, 0.10, 0.105];
+    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.31, 0.042, 0.019], CUFF = [0.21, 0.032, 0.020], TROUSER = [0.040, 0.036, 0.033];
     // rust panel over the top of the forearm, orange underneath
     const SLEEVE = { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST }, panel: { under: 20, top: 140 }, cuffColor: CUFF, cuffLen: 0.075, cuffKind: 'shell' };
     this.axe = add(buildAxe());
@@ -325,8 +330,8 @@ export class Climber {
     this.foreL = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { ...SLEEVE, mirror: true }));
     this.upperL = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006, mirror: true }));
     this.boots = [add(buildBoot(-1)), add(buildBoot(1))];
-    this.thigh = [0, 1].map(() => add(buildLimb(BODY.thigh, 0.082, 0.064, TROUSER, 0.85, { wrinkle: 0.005 })));
-    this.shin = [0, 1].map(() => add(buildLimb(BODY.shin, 0.064, 0.052, TROUSER, 0.85, { wrinkle: 0.005 })));
+    this.thigh = [0, 1].map(() => add(buildLimb(BODY.thigh, 0.082, 0.064, TROUSER, 0.85, { wrinkle: 0.005, kind: 'softshell' })));
+    this.shin = [0, 1].map(() => add(buildLimb(BODY.shin, 0.064, 0.052, TROUSER, 0.85, { wrinkle: 0.005, kind: 'softshell' })));
     this.torso = add(buildTorso(), true);
     // Shadow-only shoulder yokes: the trunk is one rigid piece and the shoulders give with the arms,
     // so these fill between the base of the neck and each shoulder joint.

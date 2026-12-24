@@ -922,7 +922,7 @@ const LEATHER_BACK = [0.052, 0.062, 0.078];
 const GLOVE_FABRIC = [0.068, 0.081, 0.10];
 const GLOVE_CUFF = [0.045, 0.034, 0.028];
 const WEBBING = [0.016, 0.016, 0.019];
-const THREAD = [0.50, 0.36, 0.21];
+const THREAD = [0.22, 0.145, 0.085];
 const WELT = [0.115, 0.052, 0.024];
 
 function eulerYXZ(yaw, pitch, roll) {
@@ -1462,7 +1462,7 @@ export const BOOT = { ankle: [0, 0.10, 0.045], top: 0.30 };
 // running back from the bail to the ankle, steel rails and points around the outline, and the
 // trouser cuff over the boot top. Nothing is black, so the forms still separate in blue shade.
 // The model stops inside that cuff, below BOOT.top; the shin of the rig covers the rest.
-const BOOT_STRAP = [0.37, 0.088, 0.035];
+const BOOT_STRAP = [0.27, 0.066, 0.028];
 const BOOT_SNOW = [0.86, 0.88, 0.92];
 const fpHeelMid = makeRC([0, 0, 0.114], [0.002, 0, 0.02], 0.041, 0.0435);
 const fpMidBall = makeRC([0.002, 0, 0.02], [0, 0, -0.085], 0.0435, 0.055);
