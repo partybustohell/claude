@@ -46,6 +46,7 @@ const loadExtras = async () => {
     try { const m = await import('./render/climber.js'); const c = new m.Climber(gfx); gfx.add(c); extras.push(c); } catch (e) { console.warn('climber unavailable', e); }
     try { const m = await import('./render/scatter.js'); const s = new m.Scatter(gfx, world); gfx.add(s); extras.push(s); } catch (e) { console.warn('scatter unavailable', e); }
   }
+  try { const m = await import('./render/snowfx.js'); const s = new m.SnowFx(gfx, world); gfx.add(s); extras.push(s); } catch (e) { console.warn('snowfx unavailable', e); } // snowfx
   if (!params.has('mute')) {
     try { const m = await import('./audio/audio.js'); audio = new m.AudioEngine(); input.onGesture = () => audio.start(); } catch (e) { console.warn('audio unavailable', e); }
   }
@@ -91,6 +92,7 @@ function tick() {
     for (const x of extras) if (x.onEvent) x.onEvent(e, world);
   }
   if (didReset) { prev.set(cur); for (const x of extras) if (x.onReset) x.onReset(); }
+  for (const x of extras) if (x.onTick) x.onTick(world); // snowfx
 }
 
 function draw(alpha, dt) {
