@@ -24,23 +24,52 @@ uniform vec4 uShInfo; // near texel, far texel, near fade start (0..1 in uv), en
 uniform vec2 uShBias; // near, far (depth units)
 uniform float uExposure;
 uniform vec2 uRes;
+uniform vec4 uCam;    // x: 1 = no post pass, finish() develops the frame itself; y: grain seed; z: grain amount; w: lens falloff
+uniform vec4 uTone;   // x: contrast about mid grey, y: flare (black lift) without the post pass, z: saturation, w: colour kept in the highlights
+uniform vec3 uTintHi; // white balance of the highlights
+uniform vec3 uTintLo; // white balance of the shadows
 
 // Hash functions after Dave Hoskins, "Hash without Sine" (MIT).
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float hash13(vec3 p3) { p3 = fract(p3 * .1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
 vec2 hash22(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
 
-// Exposure, filmic curve (ACES fit by K. Narkowicz, public domain) and sRGB.
+// ------------------------------------------------------------- camera
+// The frame is developed in two places. With the post pass (the default)
+// every material writes exposed scene-linear light and gfx.js develops the
+// whole frame once: lens, sensor, response curve, encoding. Without it
+// (q=low) finish() applies the same response per fragment.
+const vec3 LUMA = vec3(.2126, .7152, .0722);
+// Camera response: exposed scene-linear to display-linear. A filmic curve
+// (after the ACES fit by K. Narkowicz, public domain, with the toe lifted so
+// dark things in shade keep their detail, and the shoulder opened a little so
+// the brightest snow still separates from the rest), applied partly per
+// channel and partly to the brightest channel alone. The second keeps the
+// colour of bright things, so sunlit snow stays warm; it gives way at the very
+// top, where a camera clips channel by channel and the snow goes white.
+vec3 filmic(vec3 c) { return clamp((c * (2.51 * c + .06)) / (c * (2.30 * c + .59) + .14), 0., 1.); }
+vec3 toneCurve(vec3 c) {
+  c = .18 * pow(max(c, 0.) * (1. / .18), vec3(uTone.x));
+  float m = max(max(c.r, c.g), max(c.b, 1e-5));
+  c = mix(filmic(c), c * (filmic(vec3(m)).r / m), uTone.w * (1. - smoothstep(.55, 1.5, m)));
+  float l = dot(c, LUMA);
+  c = mix(vec3(l), c, uTone.z);
+  return c * mix(uTintLo, uTintHi, smoothstep(.03, .55, l));
+}
+// Lens falloff toward the corners.
+float lensFalloff(vec2 fc) {
+  vec2 q = (fc / uRes - .5) * vec2(1., uRes.y / uRes.x) * 2.;
+  return 1. - uCam.w * smoothstep(.45, 1.25, length(q));
+}
+vec3 encode(vec3 c, vec2 fc) {
+  c = pow(max(c, 0.), vec3(1. / 2.2));
+  return c + (hash12(fc + uCam.y * 61.) - .5) / 255.;
+}
 vec3 finish(vec3 c) {
   c *= uExposure;
-  c = clamp((c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14), 0., 1.);
-  float l = dot(c, vec3(.2126, .7152, .0722));
-  c = mix(vec3(l), c, 1.10);
-  // Lens falloff toward the corners.
-  vec2 q = (gl_FragCoord.xy / uRes - .5) * vec2(1., uRes.y / uRes.x) * 2.;
-  c *= 1. - .30 * smoothstep(.45, 1.25, length(q));
-  c = pow(max(c, 0.), vec3(1. / 2.2));
-  return c + (hash12(gl_FragCoord.xy) - .5) / 255.;
+  if (uCam.x < .5) return c;
+  c = c * lensFalloff(gl_FragCoord.xy) + uTone.y * vec3(.24, .26, .30);
+  return encode(toneCurve(c), gl_FragCoord.xy);
 }
 
 float vnoise(vec2 p) {
@@ -77,20 +106,18 @@ float fbm3(vec3 p) {
 }
 
 // ---------------------------------------------------------------- sky
+// Clear sky at altitude under a low sun, fitted to the reference film: deep
+// blue overhead, brighter away from the sun, a pale band low down that is
+// wider on the side away from the sun, warming at the very horizon.
 vec3 skyBase(vec3 d) {
-  float y = max(d.y, 0.);
-  vec3 zen = vec3(0.066, 0.102, 0.172);
-  vec3 mid = vec3(0.150, 0.255, 0.480);
-  vec3 hor = vec3(0.780, 0.900, 0.950);
-  vec3 c = mix(mid, zen, smoothstep(0., .62, y));
-  c = mix(c, hor, pow(1. - y, 7.));
-  vec2 sh = normalize(uSunDir.xz);
-  float toward = dot(normalize(d.xz + 1e-5), sh);
-  // Toward the sun the sky is paler and greyer.
-  float l = dot(c, vec3(.3, .5, .2));
-  c = mix(c, vec3(l) * vec3(1.04, 1., .97) * 1.25, .20 * (toward * .5 + .5));
-  vec3 warm = mix(vec3(0.86, 0.70, 0.58), vec3(1.15, 0.86, 0.58), toward * .5 + .5);
-  c = mix(c, warm, .55 * pow(1. - y, 20.));
+  float y = max(d.y, 0.), h = 1. - y;
+  vec3 dn = normalize(vec3(d.x, y, d.z));
+  float cg = dot(dn, uSunDir);
+  float toward = dot(normalize(d.xz + 1e-5), normalize(uSunDir.xz));
+  vec3 c = mix(vec3(.020, .045, .110), vec3(.187, .331, .589), pow(h, 1.8));
+  c *= 1. - .21 * cg;
+  c = mix(c, vec3(1.02, 1.30, 1.40), pow(h, 24. * (1. + .66 * toward)));
+  c = mix(c, vec3(1.10, .98, .78), .50 * pow(h, 26.));
   return c;
 }
 vec3 skyColor(vec3 d) {
@@ -100,24 +127,27 @@ vec3 skyColor(vec3 d) {
   c += vec3(1., .95, .85) * 60. * smoothstep(.99990, .99996, sd);
   return c;
 }
-// Haze toward a view direction: tinted by the sky near the horizon.
+// Air light toward a view direction: what a path through sunlit mountain air
+// adds. Blue rather than pale, a little brighter and warmer toward the sun.
 vec3 hazeColor(vec3 d) {
-  vec3 hd = normalize(vec3(d.x, max(d.y, 0.) * .35 + .03, d.z));
-  return skyBase(hd) * vec3(.94, .97, 1.02);
+  float cg = dot(normalize(vec3(d.x, max(d.y, 0.), d.z)), uSunDir);
+  return vec3(.30, .38, .50) * (1. - .12 * cg) + vec3(.22, .14, .06) * pow(max(cg, 0.), 3.);
 }
 // lit: how much of the air along the view is in sunlight. Air in the shadow
-// of the mountains only scatters skylight and stays dark.
+// of the mountains only scatters skylight: darker and distinctly blue, and a
+// path has to be nearly all in the sun before it stops looking shaded.
 vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
   vec3 v = wp - cam;
   float dist = length(v);
   float h = (cam.y + wp.y) * .5;
   float dens = exp(-max(h + 1040., 0.) / 1300.);
-  float t = 1. - exp(-dist * dens / 4300.);
+  float t = 1. - exp(-dist * dens / 5500.);
   vec3 d = v / dist;
-  vec3 hz = hazeColor(d);
-  // Low sun lights the haze from behind the viewer's right.
-  hz += vec3(.30, .20, .10) * pow(max(dot(d, uSunDir), 0.), 3.) + vec3(.08, .06, .04);
-  hz = mix(vec3(.125, .205, .335), hz, lit);
+  lit = clamp(lit, 0., 1.);
+  lit *= lit * lit;
+  vec3 hz = mix(vec3(.075, .150, .270), hazeColor(d), lit);
+  // The longest level paths in sunlit air end in the colour of the sky at the horizon.
+  hz = mix(hz, skyBase(vec3(d.x, .02, d.z)), smoothstep(.70, 1., t) * lit * smoothstep(-.16, -.03, d.y));
   return mix(col, hz, t);
 }
 vec3 applyHaze(vec3 col, vec3 wp, vec3 cam) { return applyHaze(col, wp, cam, 1.); }

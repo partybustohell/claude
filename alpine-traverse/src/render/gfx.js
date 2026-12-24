@@ -1,5 +1,5 @@
 // Frame orchestration: shared lighting uniforms, sun shadow cascades, sky,
-// far/near depth partition and the final tone-mapped output.
+// far/near depth partition and the camera (post) pass that develops the frame.
 import * as THREE from 'three';
 import { SUN, NEAR } from '../sim/terrain.js';
 import { POSE } from '../sim/player.js';
@@ -12,20 +12,90 @@ const SKY_FRAG = /* glsl */ `
 ${COMMON}
 uniform float uFade;
 varying vec3 vDir;
+
+// Thin cirrus on a sheet far overhead, worked out in the wind frame (x runs
+// downwind): mares' tails in loose flocks, threads of fibre in bands and as a
+// faint veil around the flocks. Nothing here is a texture; it is all noise.
+float ridge(float n) { return 1. - abs(2. * n - 1.); }
+// One layer of mares' tails, at most one to a cell: a small bright tuft whose
+// fall streak hooks away downwind and fans out into separate fibres.
+float tails(vec2 q, vec2 cell, float amount, float fw, float seed) {
+  vec2 g = q / cell, id = floor(g);
+  float pw = fw / cell.y; // a pixel, in cell heights
+  float acc = 0.;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 0; i++) {
+    vec2 c = id + vec2(float(i), float(j));
+    vec4 r = vec4(hash22(c + seed), hash22(c * 1.7 + seed + 31.7));
+    // A tail comes in gradually where the cirrus thickens; a plain cut-off would show as an edge.
+    float on = smoothstep(0., .10, amount - r.x);
+    if (on <= 0.) continue;
+    vec2 r2 = fract(r.xy * vec2(61.7, 37.3));
+    float size = .55 + .9 * r.y;
+    // Offset from the tuft on the sheet, turned by the streak's own heading.
+    vec2 dq = (g - (c + vec2(.22 + .78 * r.z, .5 + (r.w - .5) * .8))) * cell;
+    float th = .10 + (r2.x - .5) * .34;
+    dq = vec2(dq.x + th * dq.y, dq.y - th * dq.x);
+    float t = dq.x / ((.45 + .75 * r2.y) * cell.x * size); // 0 at the tuft, 1 where the streak ends
+    if (t < -.12 || t > 1.) continue;
+    float tc = max(t, 0.), side = r.w > .3 ? 1. : -.7;
+    // Across the streak, in cell heights: a hook at the tuft, then a slow bend.
+    float v = dq.y / (cell.y * size) + side * (.55 * exp(-tc * 9.) - .25 + (r.z - .4) * 1.2 * tc * tc);
+    float fan = .8 + 2.4 * r2.x;
+    float w0 = .21 * (1. + fan * tc), w = max(w0, pw / size * .8);
+    float fn = ridge(vnoise(vec2(tc * 2.2 + r.z * 40., v / w0 * 1.5 + r.w * 40.)));
+    float fib = mix(.7 + .6 * fn, fn * fn * 1.7, smoothstep(.02, .30, tc));
+    float body = t < 0. ? exp(-t * t * 816.) : mix(.52, 1., exp(-tc * 12.)) * pow(1. - tc, 1.5) / pow(1. + fan * tc, .6);
+    float x = v * v / (w * w);
+    // Fade toward the edge of the cells this loop visits, so nothing is cut off.
+    vec2 e = g - c - vec2(0., .5);
+    float win = smoothstep(0., .1, e.x) * (1. - smoothstep(1.7, 2., e.x)) * (1. - smoothstep(1.1, 1.5, abs(e.y)));
+    acc += body * (exp(-x) * fib + .16 * exp(-x * .14)) * (w0 / w) * (.3 + .7 * r.z) * win * on;
+  }
+  return acc;
+}
+// p: position on the sheet, q: the same in the wind frame, fw: size of a pixel there.
+vec4 cirrus(vec3 d, vec2 p, vec2 q, float fw) {
+  // Slow meander of the whole field and a finer waver, so no streak is ruled.
+  q += (vec2(vnoise(q * .9 + 3.1), vnoise(q * .9 + vec2(41.7, 17.3))) - .5) * vec2(.50, .34);
+  q.y += (vnoise(q * vec2(5., 14.) + vec2(9.2, 1.3)) - .5) * .022;
+  // Where there is cirrus at all: one field ahead of the route and to its right.
+  float patches = vnoise(q * vec2(.45, 1.1) + 7.7) * .65 + vnoise(q * vec2(1.3, 3.1) + 2.3) * .35;
+  vec2 c0 = p - vec2(.55, -1.85);
+  float cover = patches * .45 + .58 * exp(-dot(c0, c0) / 3.6) - .47;
+  if (cover <= 0.) return vec4(0.);
+  cover = smoothstep(0., .22, cover);
+  float flock = smoothstep(.44, .72, vnoise(q * vec2(1.7, 6.5) + 13.1));
+  float amount = cover * (.004 + .25 * flock);
+  float strands = tails(q + vec2(1.77, .93), vec2(.30, .060), amount, fw, 3.)
+    + .14 * tails(q + vec2(5.31, 2.79), vec2(.62, .130), amount, fw, 9.)
+    + .60 * tails(q + vec2(10.03, 5.27), vec2(.19, .032), amount, fw, 17.);
+  // Fibres inside the streaks, and threads: thin parallel lines. Each octave
+  // fades out as it gets finer than a pixel, so more appear at higher resolution.
+  float fb = ridge(vnoise(q * vec2(4.1, 104.) + 2.9));
+  fb = mix(.45, fb * fb, 1. - smoothstep(.25, .70, fw * 104.));
+  float l1 = ridge(vnoise(q * vec2(2.3, 88.) + 4.7));
+  l1 *= l1; l1 = mix(.33, l1 * l1, 1. - smoothstep(.25, .70, fw * 88.));
+  float l2 = ridge(vnoise(q * vec2(3.7, 37.) + 6.1));
+  l2 = mix(.33, l2 * l2 * l2, 1. - smoothstep(.25, .70, fw * 37.));
+  float st = vnoise(q * vec2(.9, 9.) + 11.3) * .6 + vnoise(q * vec2(2.1, 21.) + 5.9) * .4;
+  float band = smoothstep(.50, .78, st * (.62 + .38 * flock)) * cover;
+  float veil = flock * cover * smoothstep(.34, .62, st);
+  float dens = strands * .55 * (.25 + 1.7 * fb) + band * (.008 + .24 * (l1 * .55 + l2 * .45)) + veil * .17 * l2;
+  float a = (1. - exp(-dens)) * smoothstep(.03, .16, d.y);
+  // Lit by the low sun from the side: white, a little warmer toward the sun.
+  float sd = max(dot(d, uSunDir), 0.);
+  vec3 col = mix(vec3(1.25, 1.28, 1.34), vec3(1.60, 1.45, 1.22), .2 + .6 * sd * sd);
+  return vec4(col, a);
+}
 void main() {
   vec3 d = normalize(vDir);
   vec3 col = skyColor(d);
-  // Thin cirrus streaks high in the sky.
-  if (d.y > .015) {
-    vec2 uv = d.xz / (d.y + .16);
-    uv = mat2(.80, -.60, .60, .80) * uv;
-    float warp = fbm(uv * .9 + 3.);
-    float n = fbm(uv * vec2(.55, 3.4) + warp * 1.3);
-    float cover = smoothstep(.34, .60, fbm(uv * .33 + 9.));
-    float wisp = fbm(uv * vec2(2.2, 17.) + warp * 2.);
-    float a = smoothstep(.50, .76, n) * cover * (.35 + .65 * wisp) * smoothstep(.015, .22, d.y) * .88;
-    vec3 cc = mix(vec3(.95, .93, .92), vec3(1.25, 1.12, .98), max(dot(d, uSunDir), 0.) * .6 + .25);
-    col = mix(col, cc, a);
+  vec2 p = d.xz / (max(d.y, 0.) + .12);
+  vec2 q = vec2(dot(p, vec2(-.906, -.423)), dot(p, vec2(.423, -.906)));
+  float fw = max(length(dFdx(q)), length(dFdy(q)));
+  if (d.y > .02) {
+    vec4 ci = cirrus(d, p, q, fw);
+    col = mix(col, ci.rgb, ci.a);
   }
   gl_FragColor = vec4(finish(col) * uFade, 1.);
 }
@@ -54,6 +124,82 @@ void main() {
   shCasterMain();
   highp float z = gl_FragCoord.z * 255.;
   gl_FragColor = vec4(floor(z) / 255., fract(z), 0., 1.);
+}
+`;
+
+// ------------------------------------------------------------ post pass
+// The scene is drawn as exposed scene-linear light into a half-float target
+// and one composite pass develops it the way a small action camera would:
+// lens (slight softness, halation, veiling flare, falloff), processing (fine
+// low-contrast texture smoothed away, edges enhanced, chroma at lower
+// resolution), faint blotchy sensor noise, response curve and encoding.
+const POST_VERT = 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }';
+
+// Separable 9-tap Gaussian (five bilinear fetches) for the glow chain.
+const BLUR_FRAG = /* glsl */ `
+uniform sampler2D tSrc;
+uniform vec2 uInvSize; // 1 / size of the target
+uniform vec4 uStep;    // xy: tap step in uv, z: source lod, w: ceiling for very bright texels
+void main() {
+  vec2 uv = gl_FragCoord.xy * uInvSize;
+  vec3 c = min(textureLod(tSrc, uv, uStep.z).rgb, uStep.w) * .2270270;
+  c += (min(textureLod(tSrc, uv + uStep.xy * 1.3846154, uStep.z).rgb, uStep.w) + min(textureLod(tSrc, uv - uStep.xy * 1.3846154, uStep.z).rgb, uStep.w)) * .3162162;
+  c += (min(textureLod(tSrc, uv + uStep.xy * 3.2307692, uStep.z).rgb, uStep.w) + min(textureLod(tSrc, uv - uStep.xy * 3.2307692, uStep.z).rgb, uStep.w)) * .0702703;
+  gl_FragColor = vec4(c, 1.);
+}
+`;
+
+const POST_FRAG = /* glsl */ `
+${COMMON}
+uniform sampler2D tScene; // exposed scene-linear, with mips
+uniform sampler2D tGlow;  // blurred scene at 135 rows, with mips
+uniform vec4 uLens;       // x: tap spacing (px), y: lod of the taps, z: texture suppression, w: edge enhancement
+uniform vec4 uGlow;       // x: halation, y: wide glow, z: veiling flare, w: chroma softness
+uniform float uFade;
+
+// Sensor noise after in-camera noise reduction and compression: soft blotches
+// a few pixels across rather than per-pixel grain.
+float blotch(vec2 p, float seed) {
+  return vnoise(p * .43 + seed * vec2(37.1, 17.3)) + .6 * vnoise(p * .17 + seed * vec2(11.7, 29.9)) - .8;
+}
+void main() {
+  vec2 px = 1. / uRes, uv = gl_FragCoord.xy * px;
+  vec2 d = px * uLens.x;
+  float lod = uLens.y;
+  vec3 c0 = textureLod(tScene, uv, max(lod - 1., 0.)).rgb;
+  float l0 = sqrt(dot(c0, LUMA));
+  // The neighbourhood twice over: averaged plainly (the lens, and the coarse
+  // colour of the recording), and averaged by likeness to the centre, which
+  // is what a small camera's noise reduction and compression do: edges
+  // survive, faint texture goes. An inner 3x3 and four wider, coarser taps.
+  vec3 plain = c0 * 4., keep = c0 * 4.;
+  float wk = 4.;
+#define TAP(ox, oy, g, L) { vec3 c = textureLod(tScene, uv + d * vec2(ox, oy), L).rgb; float q = sqrt(dot(c, LUMA)) - l0; q *= q * uLens.z; float w = g / (1. + q * q); plain += c * g; keep += c * w; wk += w; }
+  TAP(-1., 0., 2., lod) TAP(1., 0., 2., lod) TAP(0., -1., 2., lod) TAP(0., 1., 2., lod)
+  TAP(-1., -1., 1., lod) TAP(1., -1., 1., lod) TAP(-1., 1., 1., lod) TAP(1., 1., 1., lod)
+  TAP(-3., 1., 2., lod + 1.4) TAP(3., -1., 2., lod + 1.4) TAP(1., 3., 2., lod + 1.4) TAP(-1., -3., 2., lod + 1.4)
+  plain *= 1. / 24.;
+  keep /= wk;
+  // Light scattered in the lens: a tight halo around bright snow, a wide
+  // faint one, and flare that lifts the blacks with the brightness of the view.
+  vec3 scatter = textureLod(tGlow, uv, 0.).rgb * uGlow.x + textureLod(tGlow, uv, 2.5).rgb * uGlow.y;
+  vec3 flare = (textureLod(tGlow, uv, 4.5).rgb + textureLod(tGlow, vec2(.5), 8.).rgb) * .5 * uGlow.z;
+  float fall = lensFalloff(gl_FragCoord.xy), direct = 1. - uGlow.x - uGlow.y;
+  vec3 a = toneCurve((keep * direct + scatter) * fall + flare);
+  vec3 b = toneCurve((plain * direct + scatter) * fall + flare);
+  // Colour from the plain average (recorded coarser than brightness) at the
+  // brightness of the other, then the camera's sharpening: brightness pushed
+  // away from that average, as a bounded gain so no edge gets an outline.
+  float ya = dot(a, LUMA), yb = dot(b, LUMA);
+  vec3 col = mix(a, b * min(ya / max(yb, 1e-4), 4.), uGlow.w);
+  col *= 1. + uLens.w * clamp((ya - yb) / max(ya, .02), -.5, .5);
+  col = encode(col, gl_FragCoord.xy);
+  float y = dot(col, LUMA);
+  vec2 gp = gl_FragCoord.xy * (.8 / uLens.x);
+  float n = blotch(gp, uCam.y);
+  vec3 nc = vec3(blotch(gp + 71.3, uCam.y + .37), 0., blotch(gp - 53.9, uCam.y + .71)) * .35;
+  col += (n + nc - dot(nc, LUMA)) * uCam.z * mix(1., .3, smoothstep(.15, .75, y)) * uFade;
+  gl_FragColor = vec4(col, 1.);
 }
 `;
 
@@ -193,7 +339,14 @@ export class Gfx {
   constructor(canvas, world, opts = {}) {
     this.world = world;
     this.opts = opts;
-    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: opts.msaa ?? true, powerPreference: 'high-performance', stencil: false });
+    // The post pass is on unless the quality level asks for none (q=low has no
+    // MSAA and no post pass). ?post=0 / ?post=1 overrides it for comparisons.
+    const forced = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('post') : null;
+    let post = forced !== null ? forced !== '0' : (opts.post ?? opts.msaa !== false);
+    // With the post pass the scene target carries the MSAA, not the canvas.
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: post ? false : (opts.msaa ?? true), powerPreference: 'high-performance', stencil: false });
+    if (post && !r.extensions.has('EXT_color_buffer_float') && !r.extensions.has('EXT_color_buffer_half_float')) post = false;
+    this.post = post;
     r.setPixelRatio(1);
     r.autoClear = false;
     r.toneMapping = THREE.NoToneMapping;
@@ -204,9 +357,14 @@ export class Gfx {
     this.shared = {
       uSunDir: U(new THREE.Vector3(SUN[0], SUN[1], SUN[2])),
       uSunCol: U(new THREE.Vector3(1.0, 0.79, 0.53).multiplyScalar(3.1)),
-      uSkyAmb: U(new THREE.Vector3(0.078, 0.158, 0.315)),
+      uSkyAmb: U(new THREE.Vector3(0.145, 0.255, 0.445)),
       uBounce: U(new THREE.Vector3(0.78, 0.70, 0.62).multiplyScalar(0.62)),
-      uExposure: U(opts.exposure ?? 0.44),
+      uExposure: U(opts.exposure ?? 0.36),
+      // Camera: see finish() and toneCurve() in glsl.js and POST_FRAG above.
+      uCam: U(new THREE.Vector4(post ? 0 : 1, 0, 1.9 / 255, 0.12)),  // no-post flag, grain seed, grain amount, lens falloff
+      uTone: U(new THREE.Vector4(1.0, 0.018, 0.97, 0.55)),           // contrast, flare (no post pass), saturation, highlight colour kept
+      uTintHi: U(new THREE.Vector3(1, 0.98, 0.96)),
+      uTintLo: U(new THREE.Vector3(1, 1, 1)),
       uRes: U(new THREE.Vector2(1920, 1080)),
       uShNear: U(null), uShFar: U(null),
       uShNearM: U(new THREE.Matrix4()), uShFarM: U(new THREE.Matrix4()),
@@ -226,11 +384,12 @@ export class Gfx {
       new THREE.SphereGeometry(1, 24, 16),
       new THREE.ShaderMaterial({
         uniforms: this.shared,
-        vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * viewMatrix * vec4(position * 40000. + cameraPosition, 1.); }',
-        fragmentShader: SKY_FRAG, side: THREE.BackSide, depthTest: false, depthWrite: false,
+        // At the far plane and drawn after the far terrain, so sky behind mountains costs nothing.
+        vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = (projectionMatrix * viewMatrix * vec4(position * 40000. + cameraPosition, 1.)).xyww; }',
+        fragmentShader: SKY_FRAG, side: THREE.BackSide, depthTest: true, depthWrite: false,
       }),
     );
-    sky.frustumCulled = false; sky.renderOrder = -10;
+    sky.frustumCulled = false; sky.renderOrder = 10;
     this.sceneFar.add(sky);
 
     this.terrain = new TerrainRender(world, this.shared, opts);
@@ -240,6 +399,7 @@ export class Gfx {
 
     this.extras = []; // objects with update(pose, dt)
     this.pose = new Float64Array(POSE.SIZE);
+    if (post) this._initPost();
     this.resize(canvas.clientWidth || 1920, canvas.clientHeight || 1080);
   }
 
@@ -253,6 +413,87 @@ export class Gfx {
     this.shared.uPx.value = (2 * Math.tan(vfov / 2)) / h;
     this.shared.uRes.value.set(w, h);
     this.w = w; this.h = h;
+    if (this.post) this._sizePost(w, h);
+  }
+
+  // ---- post pass (camera) ----
+  _initPost() {
+    const samples = (this.opts.msaa ?? true) ? 4 : 0;
+    // Scene: exposed scene-linear, mipmapped so the composite and the glow
+    // chain can read it at any footprint.
+    const scene = this.rtScene = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples, depthBuffer: true, stencilBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+    const mk = (mips) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false, stencilBuffer: false, generateMipmaps: mips, minFilter: mips ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter, magFilter: THREE.LinearFilter });
+    this.rtGlowA = mk(false);
+    this.rtGlow = mk(true);
+    // Mips of the scene are only needed once both depth partitions are in.
+    this.sceneFar.onBeforeRender = () => { scene.texture.generateMipmaps = false; };
+    this.sceneNear.onBeforeRender = () => { scene.texture.generateMipmaps = true; };
+    const U = (v) => ({ value: v });
+    this.postU = {
+      ...this.shared,
+      tScene: U(scene.texture), tGlow: U(this.rtGlow.texture),
+      uLens: U(new THREE.Vector4(1, 0, 200, 0.30)),      // tap spacing (px), tap lod, texture suppression, edge enhancement
+      uGlow: U(new THREE.Vector4(0.05, 0.025, 0.025, 0.5)), // halation, wide glow, veiling flare, chroma softness
+    };
+    this.blurU = { tSrc: U(null), uInvSize: U(new THREE.Vector2()), uStep: U(new THREE.Vector4()) };
+    const mat = (fragmentShader, uniforms) => new THREE.ShaderMaterial({ uniforms, vertexShader: POST_VERT, fragmentShader, depthTest: false, depthWrite: false });
+    this.matBlur = mat(BLUR_FRAG, this.blurU);
+    this.matPost = mat(POST_FRAG, this.postU);
+    const tri = new THREE.BufferGeometry();
+    tri.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+    this.postQuad = new THREE.Mesh(tri, this.matPost);
+    this.postQuad.frustumCulled = false;
+    this.postScene = new THREE.Scene();
+    this.postScene.add(this.postQuad);
+    this.postCam = new THREE.Camera();
+  }
+
+  _sizePost(w, h) {
+    this.rtScene.setSize(w, h);
+    // The glow chain has a fixed number of rows, so its cost and its look do
+    // not depend on the output resolution.
+    const gh = 135, gw = Math.max(2, Math.round((gh * w) / h));
+    this.rtGlowA.setSize(gw, gh);
+    this.rtGlow.setSize(gw, gh);
+    this.glowLod = Math.max(0, Math.log2(h / gh));
+    // Softness and grain are tuned on a 540-row frame (the reference film's
+    // size) and grow with the square root of the resolution: a larger frame
+    // keeps the character without looking like an enlargement.
+    const spacing = Math.max(0.6, 0.8 * Math.sqrt(h / 540));
+    this.postU.uLens.value.x = spacing;
+    this.postU.uLens.value.y = Math.max(0, Math.log2(spacing));
+  }
+
+  _pass(material, target) {
+    const r = this.renderer;
+    this.postQuad.material = material;
+    r.setRenderTarget(target);
+    r.render(this.postScene, this.postCam);
+  }
+
+  // Scene target (or the canvas) for the two depth partitions.
+  _beginScene() {
+    const r = this.renderer;
+    r.setRenderTarget(this.post ? this.rtScene : null);
+    if (!this.post) r.setViewport(0, 0, this.w, this.h);
+    r.clear();
+  }
+
+  // Lens, sensor and response: scene target to canvas. Nothing to do without the post pass.
+  _develop() {
+    this.shared.uCam.value.y = (this.world.time * 7.3) % 64;
+    if (!this.post) return;
+    const r = this.renderer, B = this.blurU, g = this.rtGlow;
+    B.uInvSize.value.set(1 / g.width, 1 / g.height);
+    B.tSrc.value = this.rtScene.texture;
+    B.uStep.value.set(1 / g.width, 0, this.glowLod, 12);
+    this._pass(this.matBlur, this.rtGlowA);
+    B.tSrc.value = this.rtGlowA.texture;
+    B.uStep.value.set(0, 1 / g.height, 0, 1e4);
+    this._pass(this.matBlur, g);
+    r.setRenderTarget(null);
+    r.setViewport(0, 0, this.w, this.h);
+    this._pass(this.matPost, null);
   }
 
   _renderFarShadow() {
@@ -286,11 +527,11 @@ export class Gfx {
     this.shared.uShBias.value.x = this.shadows.biasNear;
     this.shadows.render(r, this.sceneNear, this.shadows.camNear, this.shadows.near);
 
-    r.setRenderTarget(null);
-    r.setViewport(0, 0, this.w, this.h);
-    r.clear();
+    // --- frame: far and near depth partitions, then the camera pass ---
+    this._beginScene();
     r.render(this.sceneFar, this.camFar);
     r.clearDepth();
     r.render(this.sceneNear, this.camNear);
+    this._develop(); // anything drawn into the scene belongs above this line
   }
 }
