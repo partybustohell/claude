@@ -25,6 +25,9 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 const gauss = () => (rnd() + rnd() + rnd() + rnd() - 2) * 1.732;
 const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+// BiquadFilterNode reads Q in decibels for low-pass and high-pass and as a plain ratio for band-pass.
+// Everything in this file is written as a plain ratio (0.707 = no resonance).
+const setQ = (node, q) => { node.Q.value = node.type === 'lowpass' || node.type === 'highpass' ? 20 * Math.log10(q) : q; };
 
 // ---------------------------------------------------------------------------------------------
 // Mix constants (calibrated by offline renders against the film's soundtrack levels).
@@ -36,8 +39,8 @@ const MAX_VOICES = 28;
 
 const LEVEL = {
   master: 1.0,
-  wind: 0.8, breath: 1.45, foley: 1.0, slide: 1.0,
-  body: 0.29, whoosh: 0.07, hiss: 0.15, buffet: 0.105,
+  wind: 0.88, breath: 1.6, foley: 1.0, slide: 1.0,
+  body: 0.43, whoosh: 0.1, hiss: 0.19, buffet: 0.19,
   foot: 1.3, rustle: 0.4, clink: 0.5, axe: 0.9, scrape: 0.8, creak: 0.3, thud: 0.8,
 };
 
@@ -83,7 +86,6 @@ class ContactSynth {
     for (let i = 0; i < f; i++) out[n - 1 - i] *= i / f;
     let pk = 0;
     for (let i = 0; i < n; i++) { const a = out[i] < 0 ? -out[i] : out[i]; if (a > pk) pk = a; }
-    this.rawPeak = pk * gain;
     const k = pk * gain > ceiling ? ceiling / pk : gain;
     if (k !== 1) for (let i = 0; i < n; i++) out[i] *= k;
     return n;
@@ -324,18 +326,19 @@ class ContactSynth {
       const e = (u < pkPos ? Math.pow(u / pkPos, 0.5) : Math.pow(1 - (u - pkPos) / (1 - pkPos), 0.8)) * (0.15 + 0.85 * (m0 + (m1 - m0) * mp));
       tmp[i] = (rnd() * 2 - 1) * e;
     }
-    for (let i = 0; i < N; i++) out[i] = tmp[i] * 0.32;
+    for (let i = 0; i < N; i++) out[i] = tmp[i] * 0.6;
     this.filt('hp', 2400, 0.7);
     const base = rr(1900, 2500), ratios = [1, rr(1.48, 1.72), rr(2.2, 2.6), rr(3.0, 3.5), rr(3.9, 4.5)];
     for (let m = 0; m < ratios.length; m++) {
       const f = base * ratios[m];
       if (f > sr * 0.45) continue;
-      const w = (TAU * f) / sr, r = Math.exp(-1 / ((ring * rr(0.18, 0.4) / (1 + m * 0.5)) * sr));
-      const c1 = 2 * r * Math.cos(w), c2 = r * r, g = 2 * Math.sin(w) * Math.sqrt(1 - r) * (0.9 / (1 + m * 0.35));
+      const w = (TAU * f) / sr, r = Math.exp(-1 / ((ring * rr(0.1, 0.26) / (1 + m * 0.5)) * sr));
+      const c1 = 2 * r * Math.cos(w), c2 = r * r, g = 2 * Math.sin(w) * Math.sqrt(1 - r) * (0.7 / (1 + m * 0.35));
       let y1 = 0, y2 = 0;
       for (let i = 0; i < N; i++) { const y = tmp[i] + c1 * y1 - c2 * y2; y2 = y1; y1 = y; out[i] += y * g; }
     }
     this.filt('hp', 1000, 0.7);
+    this.grains({ t0: 0, dur, n: Math.round(20 + 50 * k), skew: 1.2, fLo: 2600, fHi: 9500, tauLo: 0.0002, tauHi: 0.0009, amp: 0.5, env: (u) => 1 - 0.6 * u });
     this.tick(0, 0.5);
     return this.finish(0.45 * (0.2 + 0.8 * k));
   }
@@ -403,6 +406,8 @@ function makeNoise(ctx, seconds, channels, pink) {
   return buf;
 }
 
+// Transparent below `knee`, then bending towards `ceil`. A full-scale input lands at 0.85 (-1.4 dBFS)
+// and the node clamps anything beyond that, so nothing leaves the engine above it.
 function softClipCurve(knee = 0.6, ceil = 0.88, n = 2049) {
   const c = new Float32Array(n), span = ceil - knee;
   for (let i = 0; i < n; i++) {
@@ -538,11 +543,11 @@ export class AudioEngine {
     const w = this._wExp, g = this._gust(dt);
     const amp = w, dark = 0.3 + 0.7 * w;
     const P = this._wind, T = 0.11;
-    P.bodyG.gain.setTargetAtTime(LEVEL.body * (0.34 + 0.66 * g) * amp, now, T);
-    P.bodyLP.frequency.setTargetAtTime((300 + 700 * g) * dark, now, T);
+    P.bodyG.gain.setTargetAtTime(LEVEL.body * (0.42 + 0.58 * g) * amp, now, T);
+    P.bodyLP.frequency.setTargetAtTime((420 + 900 * g) * dark, now, T);
     P.whG.gain.setTargetAtTime(LEVEL.whoosh * Math.pow(g, 1.6) * amp, now, T);
     P.whBP.frequency.setTargetAtTime((300 + 380 * g) * (0.55 + 0.45 * w), now, T);
-    P.hsG.gain.setTargetAtTime(LEVEL.hiss * g * g * Math.pow(w, 2.2), now, T);
+    P.hsG.gain.setTargetAtTime(LEVEL.hiss * Math.pow(g, 1.7) * Math.pow(w, 2.2), now, T);
     P.bfG.gain.setTargetAtTime(LEVEL.buffet * (0.3 + 0.7 * Math.pow(g, 1.5)) * Math.pow(w, 1.4), now, T);
     const G = this._g;
     G.pan += -G.pan * dt / 2.5 + 0.22 * Math.sqrt(dt) * gauss();
@@ -617,9 +622,9 @@ export class AudioEngine {
     if (br.phase === 'in') {
       // Rate wanders slowly around the exertion-driven mean, and every cycle differs again.
       br.drift += -br.drift * 0.25 + 0.035 * gauss();
-      const bpm = (14.6 + 21.4 * ex) * (1 + clamp(br.drift, -0.15, 0.15));   // about 16 /min at rest, 34 working, once pauses are counted
+      const bpm = (14.3 + 20.2 * ex) * (1 + clamp(br.drift, -0.15, 0.15));   // about 16 /min at rest, 34 working, once pauses are counted
       br.T = (60 / bpm) * clamp(1 + 0.13 * gauss(), 0.72, 1.4);
-      br.depth = lerp(0.72, 1, Math.pow(ex, 0.8)) * clamp(1 + 0.16 * gauss(), 0.62, 1.4) * br.boost;
+      br.depth = lerp(0.68, 1, Math.pow(ex, 0.8)) * clamp(1 + 0.16 * gauss(), 0.62, 1.4) * br.boost;
       br.boost = 1;
       const di = br.T * lerp(0.3, 0.4, ex) * rr(0.86, 1.14), gap = br.T * rr(0.02, 0.07);
       this._breathVoice('in', t, di, br.depth * 0.8);
@@ -647,11 +652,11 @@ export class AudioEngine {
     // Formants pass through a low-pass (the body of the breath); the air band joins after it.
     const env = ctx.createGain(), kill = ctx.createGain(), body = ctx.createBiquadFilter(), nodes = [src, env, kill, body];
     env.gain.value = 0;
-    body.type = 'lowpass'; body.frequency.value = 2000; body.Q.value = 0.5;
+    body.type = 'lowpass'; body.frequency.value = 2600; setQ(body, 0.5);
     body.connect(env);
     const band = (type, f0, f1, q, g, dest = body) => {
       const b = ctx.createBiquadFilter(), gn = ctx.createGain();
-      b.type = type; b.Q.value = q; b.frequency.value = f0;
+      b.type = type; setQ(b, q); b.frequency.value = f0;
       if (f1 !== f0) { b.frequency.setValueAtTime(f0, t); b.frequency.exponentialRampToValueAtTime(f1, t + dur); }
       gn.gain.value = g;
       src.connect(b); b.connect(gn); gn.connect(dest);
@@ -659,16 +664,16 @@ export class AudioEngine {
     };
     let curve;
     if (inh) {
-      const f1 = rr(760, 1040) * (1 + 0.12 * open), f2 = rr(1550, 2000), gl = rr(1.08, 1.25);
-      band('bandpass', f1, f1 * gl, rr(0.7, 1.1), 1);
-      band('bandpass', f2, f2 * gl, rr(1.0, 1.5), 0.14 + 0.12 * open);
-      band('bandpass', rr(3300, 4300), rr(3600, 4800), 0.6, 0.06 + 0.05 * open, env);   // air over lips and teeth
+      const f1 = rr(720, 980) * (1 + 0.12 * open), f2 = rr(1500, 1950), gl = rr(1.08, 1.22);
+      band('bandpass', f1, f1 * gl, rr(0.55, 0.85), 1);
+      band('bandpass', f2, f2 * gl, rr(0.8, 1.2), 0.13 + 0.1 * open);
+      band('bandpass', rr(3300, 4300), rr(3600, 4800), 0.6, 0.13 + 0.09 * open, env);   // air over lips and teeth
       curve = breathCurve(peak, o.pk || rr(0.48, 0.68), 1.4, rr(1.0, 1.5));
     } else {
       const f1 = rr(400, 580) * (1 + 0.25 * open), f2 = rr(950, 1300), gl = rr(0.72, 0.9);
-      band('bandpass', f1, f1 * gl, rr(0.6, 0.9), 1);
-      band('bandpass', f2, f2 * gl, rr(0.9, 1.3), 0.26 + 0.16 * open);
-      band('bandpass', rr(2800, 3600), rr(2300, 3000), 0.6, 0.035 + 0.045 * open, env);
+      band('bandpass', f1, f1 * gl, rr(0.5, 0.75), 1.15);
+      band('bandpass', f2, f2 * gl, rr(0.8, 1.2), 0.22 + 0.14 * open);
+      band('bandpass', rr(2800, 3600), rr(2300, 3000), 0.6, 0.07 + 0.08 * open, env);
       band('lowpass', 190, 190, 0.7, 0.45);   // breath landing on the microphone
       curve = breathCurve(peak, o.pk || rr(0.12, 0.24), 0.8, o.down || rr(1.5, 2.3));
     }
@@ -776,7 +781,7 @@ export class AudioEngine {
     // Air rushing past: a rising band of noise on top of the swell.
     const dur = 0.7, src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
     src.buffer = this._white; src.loop = true;
-    bp.type = 'bandpass'; bp.Q.value = 0.9;
+    bp.type = 'bandpass'; setQ(bp, 0.9);
     bp.frequency.setValueAtTime(650, now); bp.frequency.exponentialRampToValueAtTime(2600, now + 0.3);
     g.gain.value = 0;
     g.gain.setValueCurveAtTime(breathCurve(0.9, 0.22, 1.2, 1.6, 32), now, dur);
@@ -791,7 +796,7 @@ export class AudioEngine {
     const now = this._now(), P = this._wind, br = this._br;
     if (this._fallen || full) {
       P.fx.gain.setTargetAtTime(1, now, 0.25);
-      P.tone.frequency.setTargetAtTime(18000, now, 0.2);
+      P.tone.frequency.setTargetAtTime(this._toneOpen, now, 0.2);
       this._fxDuck.gain.setTargetAtTime(1, now, 0.12);
     }
     this._fallen = false;
@@ -870,7 +875,7 @@ export class AudioEngine {
     this._pink = makeNoise(ctx, 7.3, 2, true);
 
     const gain = (v) => { const g = ctx.createGain(); g.gain.value = v; return g; };
-    const filt = (type, f, q) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+    const filt = (type, f, q) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; setQ(b, q); return b; };
     const loop = (buf, rate = 1) => {
       const s = ctx.createBufferSource();
       s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
@@ -940,7 +945,8 @@ export class AudioEngine {
     chain(loop(this._pink, 0.43), filt('lowpass', 95, 0.8), filt('highpass', 30, 0.7), bfMod, P.bfG, windMix);
     P.pan = ctx.createStereoPanner ? ctx.createStereoPanner() : gain(1);
     if (!P.pan.pan) P.pan.pan = gain(0).gain;
-    P.tone = filt('lowpass', 18000, 0.6);
+    this._toneOpen = Math.min(18000, sr * 0.45);
+    P.tone = filt('lowpass', this._toneOpen, 0.6);
     P.fx = gain(1);
     chain(windMix, P.pan, P.tone, P.fx, windBus);
 

@@ -5,7 +5,7 @@ import { makePropMaterials } from './climber.js';
 
 export class Scatter {
   constructor(gfx, world) {
-    const base = mergeVertices(new THREE.IcosahedronGeometry(1, 2), 1e-4);
+    const base = mergeVertices(new THREE.IcosahedronGeometry(1, 1), 1e-4);
     const pos = base.attributes.position;
     // Knock the sphere into an angular clod.
     const h = (x, y, z) => { const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453; return s - Math.floor(s); };

@@ -131,7 +131,8 @@ export class Gfx {
       uSunCol: U(new THREE.Vector3(1.0, 0.79, 0.53).multiplyScalar(3.1)),
       uSkyAmb: U(new THREE.Vector3(0.25, 0.47, 0.80).multiplyScalar(0.38)),
       uBounce: U(new THREE.Vector3(0.78, 0.70, 0.62).multiplyScalar(0.62)),
-      uExposure: U(opts.exposure ?? 0.46),
+      uExposure: U(opts.exposure ?? 0.44),
+      uRes: U(new THREE.Vector2(1920, 1080)),
       uShNear: U(null), uShFar: U(null),
       uShNearM: U(new THREE.Matrix4()), uShFarM: U(new THREE.Matrix4()),
       uShInfo: U(new THREE.Vector4(1 / 2048, 1 / 2048, 0, 1)),
@@ -175,6 +176,7 @@ export class Gfx {
     const vfov = 2 * Math.atan(Math.tan((H_FOV * Math.PI) / 360) / aspect);
     for (const c of [this.camNear, this.camFar]) { c.aspect = aspect; c.fov = (vfov * 180) / Math.PI; c.updateProjectionMatrix(); }
     this.shared.uPx.value = (2 * Math.tan(vfov / 2)) / h;
+    this.shared.uRes.value.set(w, h);
     this.w = w; this.h = h;
   }
 

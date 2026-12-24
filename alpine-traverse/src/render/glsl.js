@@ -15,6 +15,7 @@ uniform mat4 uShFarM;
 uniform vec4 uShInfo; // near texel, far texel, near fade start (0..1 in uv), enabled
 uniform vec2 uShBias; // near, far (depth units)
 uniform float uExposure;
+uniform vec2 uRes;
 
 // Hash functions after Dave Hoskins, "Hash without Sine" (MIT).
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -27,6 +28,9 @@ vec3 finish(vec3 c) {
   c = clamp((c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14), 0., 1.);
   float l = dot(c, vec3(.2126, .7152, .0722));
   c = mix(vec3(l), c, 1.10);
+  // Lens falloff toward the corners.
+  vec2 q = (gl_FragCoord.xy / uRes - .5) * vec2(1., uRes.y / uRes.x) * 2.;
+  c *= 1. - .30 * smoothstep(.45, 1.25, length(q));
   c = pow(max(c, 0.), vec3(1. / 2.2));
   return c + (hash12(gl_FragCoord.xy) - .5) / 255.;
 }
@@ -67,8 +71,8 @@ float fbm3(vec3 p) {
 // ---------------------------------------------------------------- sky
 vec3 skyBase(vec3 d) {
   float y = max(d.y, 0.);
-  vec3 zen = vec3(0.028, 0.066, 0.215);
-  vec3 mid = vec3(0.066, 0.140, 0.350);
+  vec3 zen = vec3(0.024, 0.056, 0.180);
+  vec3 mid = vec3(0.060, 0.125, 0.310);
   vec3 hor = vec3(0.330, 0.410, 0.540);
   vec3 c = mix(mid, zen, smoothstep(0., .75, y));
   c = mix(c, hor, pow(1. - y, 6.));
@@ -182,7 +186,7 @@ vec2 reliefGrad(vec2 p, float px, out float hgt, out vec2 gc) {
   gc = vec2(0.);
   mat2 rot = mat2(1., 0., 0., 1.);
   float amp = 1., f = 1. / 150., h = 0.;
-  for (int i = 0; i < 7; i++) {
+  for (int i = 0; i < 10; i++) {
     float fade = smoothstep(1.5, 4., 1. / (f * px));
     if (fade <= 0.) break;
     vec3 n = vnoised(rot * p * f + float(i) * 19.7);

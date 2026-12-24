@@ -34,9 +34,17 @@ export class Input {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('mousemove', (e) => {
       const locked = document.pointerLockElement === canvas;
-      if (!locked && e.target !== canvas) return;
-      this.dx += e.movementX; this.dy += e.movementY;
-      if (Math.abs(e.movementX) + Math.abs(e.movementY) > 2) this.activity = true;
+      if (!locked && e.target !== canvas) { this.lastX = null; return; }
+      // Locked: relative motion. Not locked yet: follow the cursor over the canvas.
+      let mx = e.movementX, my = e.movementY;
+      if (!locked) {
+        mx = this.lastX == null ? 0 : e.clientX - this.lastX; my = this.lastX == null ? 0 : e.clientY - this.lastY;
+        this.lastX = e.clientX; this.lastY = e.clientY;
+      } else this.lastX = null;
+      // Browsers can report one huge jump when the pointer lock engages.
+      if (Math.abs(mx) > 300 || Math.abs(my) > 300) return;
+      this.dx += mx; this.dy += my;
+      if (Math.abs(mx) + Math.abs(my) > 2) this.activity = true;
     });
   }
 

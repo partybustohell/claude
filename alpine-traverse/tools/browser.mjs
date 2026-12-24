@@ -22,7 +22,7 @@ export function args(defaults = {}) {
 export async function openGame({ width = 1920, height = 1080, query = '', headed = false, gpu = false } = {}) {
   let chromium;
   try { ({ chromium } = require('playwright')); } catch { throw new Error('Playwright is required for this tool: npm i -D playwright && npx playwright install chromium'); }
-  const server = await createServer({ root, logLevel: 'error', server: { port: 0, host: '127.0.0.1' } });
+  const server = await createServer({ root, logLevel: 'error', server: { port: 0, host: '127.0.0.1', hmr: false, watch: null } });
   await server.listen();
   const port = server.httpServer.address().port;
   const flags = gpu ? ['--ignore-gpu-blocklist', '--enable-gpu', '--use-angle=default'] : ['--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'];

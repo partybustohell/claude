@@ -229,7 +229,7 @@ export class ImprintField {
           // Broken crust slabs lying in the trench.
           worley(x / 0.17 + 40, z / 0.17 + 40, w3);
           const crack = sstep(0.0, 0.16, w3[1] - w3[0]);
-          const plate = (w3[2] * 0.19 - 0.015) * crack + (w3[2] - 0.5) * 0.25 * (x * 3.1 % 0.17);
+          const plate = (w3[2] * 0.12 - 0.01) * crack + (w3[2] - 0.5) * 0.3 * (x * 3.1 % 0.17) + 0.035 * noise2(x * 11, z * 11);
           floor += wStart * plate;
         }
         if (wBank > 0.01) floor += wBank * (0.07 * Math.abs(noise2(x * 9, z * 6)) + 0.03 * Math.abs(noise2(x * 21, z * 17)) + 0.012 * noise2(x * 47, z * 47));

@@ -105,7 +105,8 @@ function draw(alpha, dt) {
 function frame(now) {
   requestAnimationFrame(frame);
   if (manual) return;
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const raw = now - last;
+  const dt = Math.min(0.1, raw / 1000);
   last = now;
   acc += dt;
   while (acc >= TICK) { tick(); acc -= TICK; }
@@ -113,7 +114,7 @@ function frame(now) {
   draw(acc / TICK, dt);
   stats.frames++;
   stats.frameMs.push(performance.now() - tA);
-  stats.dt.push(dt * 1000);
+  stats.dt.push(raw);
   if (stats.frameMs.length > 3600) { stats.frameMs.shift(); stats.dt.shift(); }
   // ?perf shows the frame rate in the tab title (there is no HUD).
   if (perf && stats.frames % 30 === 0) {
@@ -161,6 +162,7 @@ window.__alpine = {
   },
 };
 
+window.__alpineAudio = () => (audio ? { running: audio.running, voices: audio.activeVoices } : null);
 window.__alpine.ready = loadExtras().then(async () => {
   if (params.has('replay')) startReplay(await loadReplay(params.get('replay') || 'reference'));
   if (params.has('manual')) manual = true;

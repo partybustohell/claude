@@ -187,7 +187,7 @@ window.renderShot = async (type, arg, sampleRate = 44100) => {
   const eng = new AudioEngine({ context: new OfflineAudioContext(1, 128, sampleRate) });
   await eng.start();
   const S = eng._synth, n = S[type](arg);
-  return { sampleRate, n, rawPeak: S.rawPeak, data: b64(S.out.slice(0, n)) };
+  return { sampleRate, n, data: b64(S.out.slice(0, n)) };
 };
 
 // ---- real-time check and human audition ----------------------------------------------------

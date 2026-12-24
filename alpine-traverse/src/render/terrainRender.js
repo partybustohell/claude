@@ -177,7 +177,7 @@ void main() {
   snowAlb = mix(snowAlb, vec3(.800, .850, .915), im * .55);
   // Crushed, glazed ice on the floor of deep prints reads blue-green.
   float deep = smoothstep(-.07, -.19, ih) * im;
-  snowAlb = mix(snowAlb, vec3(.50, .70, .78), deep * (.35 + .4 * c1.x));
+  snowAlb = mix(snowAlb, vec3(.50, .70, .78), deep * (.22 + .3 * c1.x));
   s.gloss = mix(.2, .62, deep) + .12 * im;
   s.snow = 1.;
   s.spark = glints(wp, N, V, px) * fGrain * (1. - deep * .5);
@@ -219,7 +219,10 @@ void main() {
   float slopeM = mix(slopeC, 1. - N.y, clamp(1.15 - px * .25, .3, .9));
   float crack, tread;
   vec3 ra = rockAlbedo(wp, 14., crack, tread);
-  float rockF = smoothstep(.10, .18, slopeM + (big - .47) * .14 - vAux.y * .7);
+  float rw = mix(.04, .11, smoothstep(1., 8., px));
+  // Bedding and fine noise break the snow line into ledges instead of blobs.
+  float jag = (tread - .5) * .11 + (vnoise3(wp * .9) - .5) * .12 + (vnoise3(wp * 3.7) - .5) * .06;
+  float rockF = smoothstep(.14 - rw, .14 + rw, slopeM + (big - .47) * .14 - vAux.y * .7 + jag * smoothstep(5., 1., px));
   float lf = smoothstep(7., 2.5, px);
   float patchy = smoothstep(.46, .66, vnoise3(wp / 9.) + (n2 - .5) * .5);
   float shelf = patchy * .55 * lf * smoothstep(.70, .30, slopeM);
