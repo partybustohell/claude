@@ -169,21 +169,45 @@ float glints(vec3 wp, vec3 N, vec3 V, float px) {
   return g;
 }
 
-// Layered dark rock. Returns albedo; outputs a normal tilt and a ledge factor.
+// Bedded rock, mirroring the rock geometry in sim/terrain.js (BED): beds of
+// varying thickness cut into bricks by joints across x and across z.
+const float BED_A1 = ${f(BED.a1)}, BED_F1 = ${f(BED.f1)}, BED_A2 = ${f(BED.a2)}, BED_F2 = ${f(BED.f2)}, BED_WM = ${f(BED.wm)}, BED_MX = ${f(BED.mx)};
+const vec4 BED_JA = vec4(${BED.ja.map(f).join(', ')}), BED_JB = vec4(${BED.jb.map(f).join(', ')}), BED_JJ = vec4(${BED.jj.map(f).join(', ')});
+
+// Place of a point in the bedding: x = bed index, y = metres above the bed's
+// lower plane, z = metres below its upper plane.
+vec3 rockBed(vec3 wp) {
+  float q = (wp.y + BED_DZ * wp.z + BED_DX * wp.x + BED_WA * sin(BED_WX * wp.x + BED_WZ * wp.z)) / BED_T;
+  float w = q + BED_A1 * sin(BED_F1 * q) + BED_A2 * sin(BED_F2 * q + 1.);
+  float th = BED_T / (1. + BED_A1 * BED_F1 * cos(BED_F1 * q) + BED_A2 * BED_F2 * cos(BED_F2 * q + 1.));
+  float j = floor(w);
+  return vec3(j, (w - j) * th, (j + 1. - w) * th);
+}
+// Nearest joint of one set (0 across x, 1 across z) in bed j at coordinate c,
+// for joints spaced w apart: x = signed distance in metres, y = its index.
+vec2 rockJointW(float c, float w, float j, float set) {
+  float g = c / w, n = floor(g);
+  float ph = BED_JJ.z * j + BED_JJ.w * set;
+  float b0 = n + BED_JJ.x * sin(BED_JJ.y * n + ph), b1 = n + 1. + BED_JJ.x * sin(BED_JJ.y * (n + 1.) + ph);
+  return g - b0 < b1 - g ? vec2((g - b0) * w, n) : vec2((g - b1) * w, n + 1.);
+}
+vec2 rockJoint(float c, float j, float set) {
+  vec4 P = set < .5 ? BED_JA : BED_JB;
+  return rockJointW(c, P.x + P.y * sin(P.z * j + P.w), j, set);
+}
+
+// Procedural tone of the bedded rock without the scans: albedo, a crack mask
+// along the bed planes and the position within the bed (1 at its base).
 vec3 rockAlbedo(vec3 wp, float scale, out float crack, out float tread) {
   vec3 q = wp / scale;
-  float bed = (q.y + BED_DZ * q.z + BED_DX * q.x + BED_WA * sin(BED_WX * q.x + BED_WZ * q.z)) / BED_T;
-  float far = step(5., scale);
-  bed += .3 * sin(bed * 1.7) + .35 * (vnoise(q.xz * .8) - .5) + far * 2.2 * (vnoise(q.xz * .23 + 3.) - .5);
-  float layer = floor(bed), fr = fract(bed);
-  float tone = hash12(vec2(layer, 3.7));
+  vec3 bd = rockBed(q);
+  float tone = hash12(vec2(bd.x, 3.7));
   float n = fbm3(q * vec3(2.2, 6., 2.2));
-  vec3 a = mix(vec3(.030, .031, .034), vec3(.084, .082, .084), tone * mix(.6, .25, far) + n * mix(.5, .75, far));
-  a = mix(a, vec3(.100, .080, .064), smoothstep(.55, .8, vnoise3(q * .9 + 4.)) * .3); // rusty staining
-  float joint = abs(vnoise(vec2(q.x + q.z, layer * 7.3) * 1.6) - .5);
-  crack = max(smoothstep(.07, .0, abs(fr - .5)), smoothstep(.02, .0, joint) * .8);
-  tread = smoothstep(.5, .1, fr);
-  return a * (1. - mix(.65, .2, far) * crack);
+  vec3 a = vec3(.26, .205, .155) * (.55 + .3 * tone + .5 * n);
+  a = mix(a, a * vec3(1.25, .92, .72), smoothstep(.55, .8, vnoise3(q * .9 + 4.)) * .5); // rusty staining
+  crack = 1. - smoothstep(.004, .012, min(bd.y, bd.z));
+  tread = bd.z / (bd.y + bd.z);
+  return a * (1. - .65 * crack);
 }
 
 // Eroded fractal relief for distant faces (derivative-damped fbm after
