@@ -137,6 +137,12 @@ function profile(u, z, ut) {
   return lerp(lerp(hs, hc, wc), hp, wp);
 }
 
+// The right bank of the crest is no wall: between its humps it is cut down,
+// along the sun's rays, so that the low sun comes through to the strip in
+// bands. 0 where the bank stands, 1 in a gap.
+const SUN_DZ = -Math.cos(SUN_AZ) / Math.sin(SUN_AZ); // dz per metre of x along a ray
+const sunGap = (x, z) => sstep(-0.1, 0.25, noise2((z - SUN_DZ * x) * 1.25 + 7.7, 2.2));
+
 // Wind-built forms beside the route: drifts and pillows (h > 0) and scoops
 // (h < 0). Each is a rounded whaleback in its own frame: long axis turned `yaw`
 // from the route toward the right, half-length a, half-width b on its left and
@@ -223,6 +229,12 @@ const FORMS = (() => {
     else if (rng() < 0.7) add(-rng.range(0.68, 0.82), z - a, a, rng.range(0.3, 0.4), rng.range(0.26, 0.33), rng.range(-30, 30), rng.range(0.12, 0.22), rng.range(0.7, 1), 0.07, 2);
     z -= 2 * a * (narrow ? 0.7 : rng.range(0.8, 1.0)) + (rng() < 0.3 ? rng.range(0.2, 0.6) : 0);
   }
+  // The small pillows of the right bank that stand in a gap of it (see sunGap)
+  // are low: the sun passes over them.
+  for (const f of L) {
+    const u = f.x - trackX(f.z);
+    if (f.kind === 2 && f.h < 0.49 && u > 0.7 && u < 1.2 && f.z < -8.3 && f.z > -20.5 && !HR.some((q) => Math.abs(f.z - q[0]) < q[2] + 0.15)) f.h *= 1 - 0.6 * sunGap(f.x, f.z) * sstep(-10.5, -9.5, f.z);
+  }
   // Buckets of 1 m along the route.
   const z1 = 4, n = 46, B = [];
   for (let i = 0; i < n; i++) B.push([]);
@@ -302,9 +314,16 @@ function crestBanks(x, z, au, side, lo) {
 
 // The trodden strip on the crest, either side of the line itself: old debris
 // trodden down and drifted over, pads a foot or two across.
+// (Lower clear of the line: there the broken crust in the imprint field lies on them.)
 function crestStrip(x, z, au) {
   const k = sstep(1.0, 0.62, au);
-  return k > 0 ? k * 0.075 * pads(x, z, 0.4, 0.48, 11) : 0;
+  return k > 0 ? k * (0.075 - 0.03 * sstep(0.46, 0.6, au) * sstep(-10.5, -9.5, z)) * pads(x, z, 0.4, 0.48, 11) : 0;
+}
+
+// 0 .. 0.8 of the bank's height; nothing within reach of the line.
+function bankGap(x, z, au) {
+  const k = sstep(0.44, 0.6, au) * sstep(-7.5, -8.3, z) * sstep(-10.5, -9.5, z);
+  return k > 0 ? 0.8 * k * sunGap(x, z) : 0;
 }
 
 // Everything the wind has built on top of the cross-section.
@@ -344,7 +363,7 @@ function snowForms(x, z, ut) {
     }
     if (n > 0) {
       // The pillows stand in the bank, not on it.
-      const bank = wc * crestBanks(x, z, au, side, lo), h2 = h * h, b2 = bank * bank;
+      const bank = wc * crestBanks(x, z, au, side, lo) * (side > 0 ? 1 - bankGap(x, z, au) : 1), h2 = h * h, b2 = bank * bank;
       now = (h > 0 ? Math.sqrt(Math.sqrt(h2 * h2 + b2 * b2)) : h + bank) + wc * crestStrip(x, z, au);
     }
     h = lerp(was, now, n);
