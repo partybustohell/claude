@@ -225,14 +225,15 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     float k = bd.x, yb = bd.w;
     float wx = bw.x / (bw.x + bw.z + 1e-4); // 1 on the faces toward and away from the track
     float hc = mix(wp.x, wp.z, wx);        // coordinate along the face
+    float hs = wp.x * .8 + wp.z;           // the same, unbroken round a corner
     // A fracture gapes in places and is healed in others.
-    float o0 = BED_OPEN[i0] * smoothstep(.22, .55, vnoise(vec2(hc * 1.3 + k * 5.3, k * 1.7))),
-          o1 = BED_OPEN[i1] * smoothstep(.22, .55, vnoise(vec2(hc * 1.3 + (k + 1.) * 5.3, (k + 1.) * 1.7)));
+    float o0 = BED_OPEN[i0] * smoothstep(.22, .55, vnoise(vec2(hs * 1.3 + k * 5.3, k * 1.7))),
+          o1 = BED_OPEN[i1] * smoothstep(.22, .55, vnoise(vec2(hs * 1.3 + (k + 1.) * 5.3, (k + 1.) * 1.7)));
     const float WL = .004;
     crack = max(nrLine(bd.y, WL * (1. + 2. * o0), px) * o0, nrLine(bd.z, WL * (1. + 2. * o1), px) * o1) * wall;
     // The bed above overhangs: dark under its lip, which is as deep as the
     // fracture is open; the shoulder of the bed below catches the sky.
-    float lipW = .05 + .14 * o0 * vnoise(vec2(hc * 2.3 + k * 3.1, 4.4));
+    float lipW = .05 + .14 * o0 * vnoise(vec2(hs * 2.3 + k * 3.1, 4.4));
     float bb = (1. - smoothstep(0., lipW, bd.y)) * o0 * wall, bt = (1. - smoothstep(0., .05, bd.z)) * o1 * wall;
     vec3 bev = vec3(0., bt * bt * .6 - bb * bb * 1.3, 0.);
 
@@ -256,7 +257,7 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     float ledge = (1. - wall) * (1. - smoothstep(.0, .05, min(bd.y, bd.z))) * BED_OPEN[i1];
     tone *= 1. - .5 * ledge;
     crack = max(crack, max(.9 * bb * bb, .6 * ledge));
-    alb = vec3(.305, .23, .168) * clamp(tone, .08, 1.5);
+    alb = vec3(.28, .212, .155) * clamp(tone, .08, 1.5);
     // Pale streaks down the faces, a few pale veins across them, lichen.
     float streak = smoothstep(.62, .9, vnoise(vec2(hc * 9., yb * .5 + 3.))) * smoothstep(.4, .7, vnoise(vec2(hc * .9 + 7., yb * .3))) * wall;
     float vn = vnoise(vec2(hc * .8 + yb * .45, yb * 1.3 - hc * .35) + 3.3);

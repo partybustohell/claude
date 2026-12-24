@@ -480,6 +480,7 @@ let _over = 0; // how far the upper plane of the bed found stands above the snow
 let _cov = 0; // how high in its bed the top found lies, 0..1
 let _hull = false; // whether the point lies within the outline of the buttress
 const RING = [-1, -1, 0, -1, 1, -1, -1, 0, 1, 0, -1, 1, 0, 1, 1, 1];
+const RING_OPP = [0, 7, 1, 6, 2, 5, 3, 4]; // pairs of opposite neighbours in RING
 
 // How high bed k stands at the point described by _d and _c: 0 (not at all)
 // to 1 (to its upper plane).
@@ -556,7 +557,12 @@ function buttressTop(x, z, h) {
     for (let f = 0; f < 4; f++) { const v = _d[f] - SET[f * NB + k]; if (v < m) m = v; }
     if (m < -0.14) { riser = -m; if (m > edge) edge = m; continue; }
     const cov = m > DEEP[k] ? 1 : bedCover(k);
-    if (cov <= 0) { riser = -_mLast; if (_mLast > edge) edge = _mLast; continue; }
+    if (cov <= 0) {
+      // Beside a block. One that barely clears the snow has no face to show.
+      const e = _mLast - 0.12 * sstep(0.22, 0.08, y1 - hb);
+      riser = -_mLast; if (e > edge) edge = e;
+      continue;
+    }
     let y = y0 + T * cov;
     _over = y1 - hb; _cov = cov;
     // Snow: drifted against the foot of the bed above, thinning out toward
@@ -595,17 +601,17 @@ const OUTCROP = (() => {
   const add = (x, z, yaw, a, b, top, ta, tb, r, e, k) => {
     blocks.push({ x: cx + x, z: cz + z, c: Math.cos(yaw * DEG), s: Math.sin(yaw * DEG), a, b, top: y0 + top, ta, tb, r, e, k, reach2: (Math.hypot(a, b) + 2.3) ** 2 });
   };
-  add(-0.50, -0.10, 48, 0.62, 0.40, 0.92, -0.30, 0.22, 0.22, 0.2, 4.6); // the big block, its top falling to the left and back
-  add(0.14, 0.40, 62, 0.20, 0.14, 1.08, -0.85, 0.3, 0.1, 0.14, 5.5); // the pinnacle
-  add(-0.20, 0.20, 50, 0.19, 0.13, 1.10, 0.6, 0.3, 0.1, 0.12, 5.5); // teeth along the crest of the big block
-  add(-0.48, 0.02, 44, 0.18, 0.12, 1.00, -0.7, -0.2, 0.1, 0.12, 5.5);
-  add(-0.76, -0.12, 50, 0.20, 0.13, 0.94, 0.5, 0.35, 0.1, 0.12, 5.5);
-  add(-0.95, -0.38, 30, 0.38, 0.30, 0.66, 0.25, -0.15, 0.18, 0.16, 4.2); // shoulder behind on the left
-  add(-0.42, -0.82, 20, 0.42, 0.32, 0.6, 0.10, -0.25, 0.18, 0.18, 4.2); // behind
-  add(0.08, -0.66, 70, 0.30, 0.24, 0.45, 0.15, -0.20, 0.15, 0.15, 4.5);
-  add(-1.0, -0.92, 10, 0.36, 0.30, 0.3, 0.0, -0.30, 0.16, 0.15, 4.0);
-  add(-0.70, 0.58, 35, 0.26, 0.2, 0.34, -0.3, 0.3, 0.13, 0.13, 4.5); // broken blocks at the foot, in front
-  add(-1.12, 0.42, 65, 0.24, 0.19, 0.18, -0.2, 0.35, 0.12, 0.12, 4.5);
+  add(-0.50, -0.10, 48, 0.62, 0.40, 0.70, -0.30, 0.22, 0.22, 0.2, 4.6); // the big block, its top falling to the left and back
+  add(0.14, 0.40, 62, 0.20, 0.14, 0.84, -0.85, 0.3, 0.1, 0.14, 5.5); // the pinnacle
+  add(-0.20, 0.20, 50, 0.19, 0.13, 0.82, 0.6, 0.3, 0.1, 0.12, 5.5); // teeth along the crest of the big block
+  add(-0.48, 0.02, 44, 0.18, 0.12, 0.76, -0.7, -0.2, 0.1, 0.12, 5.5);
+  add(-0.76, -0.12, 50, 0.20, 0.13, 0.70, 0.5, 0.35, 0.1, 0.12, 5.5);
+  add(-0.95, -0.38, 30, 0.38, 0.30, 0.52, 0.25, -0.15, 0.18, 0.16, 4.2); // shoulder behind on the left
+  add(-0.42, -0.82, 20, 0.42, 0.32, 0.48, 0.10, -0.25, 0.18, 0.18, 4.2); // behind
+  add(0.08, -0.66, 70, 0.30, 0.24, 0.38, 0.15, -0.20, 0.15, 0.15, 4.5);
+  add(-1.0, -0.92, 10, 0.36, 0.30, 0.26, 0.0, -0.30, 0.16, 0.15, 4.0);
+  add(-0.70, 0.58, 35, 0.26, 0.2, 0.28, -0.3, 0.3, 0.13, 0.13, 4.5); // broken blocks at the foot, in front
+  add(-1.12, 0.42, 65, 0.24, 0.19, 0.16, -0.2, 0.35, 0.12, 0.12, 4.5);
   return { cx, cz, y0, blocks };
 })();
 export const OUTCROP_CENTER = { x: OUTCROP.cx, z: OUTCROP.cz };
@@ -673,13 +679,19 @@ function rockOver(x, z, h) {
     // snow, so the line where snow meets rock follows the face and not the
     // lattice.
     const above = y > h + 0.02, lodged = _lodged, m = above ? sstep(0.02, 0.09, y - h) : 0;
-    let r = above ? lerp(1, m, sstep(0.7, 1.0, _cov)) : y > NONE ? sstep(0.16, 0.03, h - y) * sstep(0.03, 0.14, _over) : _edge > -0.15 ? sstep(-0.15, -0.065, _edge) : 0;
+    let r = above ? m : y > NONE ? sstep(0.16, 0.03, h - y) * sstep(0.03, 0.14, _over) : _edge > -0.15 ? sstep(-0.15, -0.065, _edge) : 0;
     // A lattice point of snow next to one high on a face would be joined to
-    // it by a triangle half white: it counts as the foot of the rock.
+    // it by a triangle half white: it counts as the foot of the rock. So does
+    // snow in a slot one cell wide, with rock standing out of it on both sides.
     if (_hull && r < 0.95) {
-      let step = 0;
-      for (let i = 0; i < 8; i++) { const d = buttressTop(x + NEAR.cell * RING[2 * i], z + NEAR.cell * RING[2 * i + 1], h) - y; if (d > step) step = d; }
+      let step = 0, out = 0;
+      for (let i = 0; i < 8; i++) {
+        const yn = buttressTop(x + NEAR.cell * RING[2 * i], z + NEAR.cell * RING[2 * i + 1], h), d = yn - y;
+        if (d > step) step = d;
+        if (yn > h + 0.06) out |= 1 << i;
+      }
       r = Math.max(r, sstep(0.06, 0.2, above ? step : step + y - h));
+      for (let i = 0; i < 4; i++) if ((out >> RING_OPP[2 * i]) & (out >> RING_OPP[2 * i + 1]) & 1) r = Math.max(r, 0.9);
     }
     _rock = r * lerp(1, ROCK_SNOW, lodged);
     return above ? lerp(h, y, m) : h;
@@ -703,7 +715,7 @@ function rockOver(x, z, h) {
     h += rim * (0.72 - 0.28 * noise2(x * 0.9 + 2.2, z * 0.9)) * _apron;
     if (o < h - 0.25 && _foot <= 0) return h;
     // Thin snow on what lies nearly level, high on the rock.
-    const cap = 0.05 * sstep(0.1, 0.5, noise2(x * 2.3 + 9.1, z * 2.3 - 4.4)) * sstep(OUTCROP.y0 + 0.4, OUTCROP.y0 + 0.8, o) * sstep(0.02, 0.0, _near);
+    const cap = 0.05 * sstep(0.1, 0.5, noise2(x * 2.3 + 9.1, z * 2.3 - 4.4)) * sstep(OUTCROP.y0 + 0.3, OUTCROP.y0 + 0.6, o) * sstep(0.02, 0.0, _near);
     const y = h + (o + cap - h) * rim;
     // The rock value rises smoothly through the line where the rock comes out
     // of the snow, so that line follows the rock and not the lattice.
