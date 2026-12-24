@@ -71,8 +71,7 @@ export function trackX(z) {
 
 // The bank between the start ledge and the crest, as distances from the start: where the
 // slope eases in at the foot and out at the lip.
-const BT = globalThis.__T || {};
-const BANK = { slope: BT.bs ?? 0.84, foot0: BT.bf0 ?? 3.135, foot1: BT.bf1 ?? 3.535, lip1: BT.bl1 ?? 5.45 };
+const BANK = { slope: 0.84, foot0: 3.135, foot1: 3.535, lip1: 5.45 };
 BANK.lip0 = 2 * (0.5 * (BANK.foot0 + BANK.foot1) + 1.651 / BANK.slope) - BANK.lip1;
 
 // Height of the snow surface along the crest line.

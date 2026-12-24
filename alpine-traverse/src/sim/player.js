@@ -14,6 +14,7 @@ export const BODY = {
 };
 const REACH = BODY.upperArm + BODY.foreArm + BODY.grip;
 const AXE_TILT_MAX = 35 * DEG;
+const PICK_YAW = 32;   // the pick's heading left of the way the trunk faces, degrees
 const NECK_COMFORT = 70 * DEG;
 const SLIP_SLOPE = Math.tan(35 * DEG);
 const FRICTION = 0.42;
@@ -32,9 +33,8 @@ const smooth = (t) => t * t * (3 - 2 * t);
 // back rounds and the head sinks (STOOP_DROP). stoopOf is 0 upright and 1 looking straight
 // down; it fades when the head is turned aside, because looking over a shoulder is done
 // with the neck, not the back.
-const TT = globalThis.__T || {};   // DEV-TUNE
-export const STOOP_FWD = TT.sfwd ?? -0.27, STOOP_DROP = TT.sdrop ?? 0.05;
-const ST_A = TT.sta ?? -58, ST_B = TT.stb ?? -76;
+export const STOOP_FWD = -0.27, STOOP_DROP = 0.05;
+const ST_A = -58, ST_B = -76;
 export const stoopOf = (pitch, neckYaw = 0) => sstep(ST_A * DEG, ST_B * DEG, pitch) * sstep(75 * DEG, 35 * DEG, Math.abs(wrapPi(neckYaw)));
 const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
 // The trunk as it is drawn runs from the hip centre to the neck. In a stoop the hips go back
@@ -45,25 +45,27 @@ const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
 const HIP_BACK = 0.55;
 const LEG_MAX = (BODY.thigh + BODY.shin - 0.06) * 0.985;   // hip to the ankle point inside the boot shaft
 const ANKLE_UP = 0.16, ANKLE_BACK = 0.045;
-const BOW_DOWN = TT.bdown ?? 0.30, BOW_FWD = TT.bfwd ?? 0, BOW_BACK = TT.bback ?? 0.22, BOW_DROP = TT.bdrop ?? 0.12;
-const BOW_SHOULDER = TT.bsh ?? 0.10;    // m the reaching shoulder comes forward in a full bow
-const BOW_CLEAR = TT.bclear ?? 0.3;      // m the neck stays above the axe head
-const COMFORT = TT.comfort ?? 0.9;      // of full reach: beyond this the body moves rather than the arm
-const PLANT_DEPTH = TT.depth ?? 0.18;
-export const START_PITCH = TT.sp ?? -65;   // the reference script's first look key must match
+const BOW_DOWN = 0.30, BOW_BACK = 0.22, BOW_DROP = 0.12;   // m: neck down, hips back, hips down in a full bow
+const BOW_SHOULDER = 0.10;    // m the reaching shoulder comes forward in a full bow
+const BOW_CLEAR = 0.3;      // m the neck stays above the axe head
+const COMFORT = 0.9;      // of full reach: beyond this the body moves rather than the arm
+const PLANT_DEPTH = 0.18;   // m of shaft that goes into the snow
+export const START_PITCH = -65;   // the reference script's first look key must match
 // Up a steep bank the climber takes high steps from one kicked print to the next: full
-// length, knees bent and low to the slope, each boot lifted high and round the standing leg,
-// set in slowly, with a breath between.
-const STEP_UP_MIN = TT.sumin ?? 0.36;
-const CLIMB_STEP = TT.cstep ?? 1;
+// length, leaning into the slope, each boot lifted high and round the standing leg, set in
+// slowly, with a breath between.
+const STEP_UP_MIN = 0.36;
 const CLIMB_A = 0.6, CLIMB_B = 0.9;       // slope along the heading where that begins and is complete
-const CLIMB_DROP = TT.cdrop ?? 0, CLIMB_LEAN = TT.clean ?? 0.1, CLIMB_LIFT = TT.clift ?? 0.14, CLIMB_T = TT.ct ?? 0.2, CLIMB_REST = TT.crest ?? 0.18, SWING_OUT = TT.sout ?? 0.25;
-const FAR_A = TT.fara ?? -26, FAR_B = TT.farb ?? -34, PLANT_HIGH = TT.phigh ?? 0.3;
-const SETTLE_RATE = TT.settle ?? 2.2, PLANT_FAR_T = TT.pft ?? 0.42;
-const HOLD_NEAR = TT.hold ?? 0.9;      // of full reach: where the hand settles once the axe is in
+const CLIMB_LEAN = 0.1, CLIMB_LIFT = 0.14, CLIMB_T = 0.2, CLIMB_REST = 0.18, SWING_OUT = 0.25;
+// Looking down (pitch between FAR_A and FAR_B, degrees) the axe goes in at arm's length ahead,
+// no higher than PLANT_HIGH above the shoulder, and takes PLANT_FAR_T to place; the hand then
+// settles toward the shoulder as weight comes on.
+const FAR_A = -26, FAR_B = -34, PLANT_HIGH = 0.3;
+const SETTLE_RATE = 2.2, PLANT_FAR_T = 0.42;
+const HOLD_NEAR = 0.9;      // of full reach: where the hand settles once the axe is in
 // Spike targets as (right, forward) of the pelvis, tried in order.
-const START_PLANTS = TT.startP ?? [[0.33, 0.60], [0.36, 0.56], [0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
-const FAR_PLANTS = TT.farP ?? [[0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.36, 0.56], [0.38, 0.48], [0.38, 0.40], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
+const START_PLANTS = [[0.33, 0.60], [0.36, 0.56], [0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
+const FAR_PLANTS = [[0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.36, 0.56], [0.38, 0.48], [0.38, 0.40], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 const NEAR_PLANTS = [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 
 export class Player {
@@ -168,7 +170,7 @@ export class Player {
   // Neck, hip centre, trunk axes and right shoulder for a given lunge and bow.
   _posture(lam, bw) {
     const F = this.F, R = this.R, u0 = this.u0, st = this.stoop, NK = BODY.neckUp;
-    const sf = STOOP_FWD * st * (1 - lam) + BOW_FWD * bw, sd = STOOP_DROP * st * st + BOW_DOWN * bw;
+    const sf = STOOP_FWD * st * (1 - lam), sd = STOOP_DROP * st * st + BOW_DOWN * bw;
     const nx = this.px + u0[0] * NK + F[0] * sf, ny = this.py + u0[1] * NK - sd, nz = this.pz + u0[2] * NK + F[1] * sf;
     const hb = HIP_BACK * st * (1 - lam) + BOW_BACK * bw;
     let hx = this.px - F[0] * hb, hy = this.py - BOW_DROP * bw, hz = this.pz - F[1] * hb;
@@ -234,7 +236,7 @@ export class Player {
   // ------------------------------------------------------------------- axe
 
   _setPick() {
-    const a = this.torsoYaw + 50 * DEG;
+    const a = this.torsoYaw + PICK_YAW * DEG;
     this.axe.pick = [-Math.sin(a), -Math.cos(a)];
   }
 
@@ -328,14 +330,17 @@ export class Player {
       const to = A.to;
       // Lift and carry over the target, then drive the spike down.
       const k1 = smooth(clamp(t / 0.55, 0, 1)), k2 = clamp((t - 0.55) / 0.45, 0, 1);
-      const hoverY = to[1] + A.depth + 0.15;
+      const hoverY = to[1] + A.depth + (A.dur > 0.3 ? 0.05 : 0.15);   // a far plant is carried low
       A.tip[0] = lerp(A.from[0], to[0], k1); A.tip[2] = lerp(A.from[2], to[2], k1);
       A.tip[1] = lerp(lerp(A.from[1], hoverY, k1) + 0.05 * Math.sin(Math.PI * k1), to[1], k2 * k2);
-      const d = Math.hypot(A.grip[0] - A.tip[0], A.grip[1] - A.tip[1], A.grip[2] - A.tip[2]) || 1;
-      // Keep the shaft near vertical while placing.
-      const gx = lerp((A.grip[0] - A.tip[0]) / d, 0, 0.2), gz = lerp((A.grip[2] - A.tip[2]) / d, 0, 0.2);
-      const gy = Math.sqrt(Math.max(0.2, 1 - gx * gx - gz * gz));
-      A.grip[0] = A.tip[0] + gx * L; A.grip[1] = A.tip[1] + gy * L; A.grip[2] = A.tip[2] + gz * L;
+      // The shaft stays as upright as the arm allows while placing, and the axe is carried
+      // no further out than the arm reaches: the body comes forward before the spike does.
+      for (let k = 0; k < 3; k++) {
+        const over = this._gripFor(this.sRx, this.sRy, this.sRz, A.grip, A.tip, REACH * 0.95) - REACH * 0.96;
+        if (over <= 0 || k2 >= 1) break;
+        const hx = this.sRx - A.tip[0], hz = this.sRz - A.tip[2], hl = Math.hypot(hx, hz) || 1, pull = Math.min(hl, over * 1.15) * (1 - k2 * k2);
+        A.tip[0] += hx / hl * pull; A.tip[2] += hz / hl * pull;
+      }
       if (A.t >= 1) {
         A.state = 'planted'; A.settle = 0;
         A.tip[0] = to[0]; A.tip[1] = to[1]; A.tip[2] = to[2];
@@ -418,7 +423,7 @@ export class Player {
       const sd = gr[0] * dirx + gr[1] * dirz;
       let L = realign ? 0 : fwdness > 0.5 ? 0.42 : fwdness < -0.5 ? 0.26 : 0.23;
       const steep = realign ? 0 : sstep(CLIMB_A, CLIMB_B, sd);
-      L *= lerp(clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1), CLIMB_STEP, steep);
+      L *= lerp(clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1), 1, steep);
       let tx = U.x + dirx * L + R[0] * side * 0.13, tz = U.z + dirz * L + R[1] * side * 0.13;
       const lat = (tx - U.x) * R[0] + (tz - U.z) * R[1];
       if (side * lat < 0.09) { const fix = side * 0.09 - lat; tx += R[0] * fix; tz += R[1] * fix; }
@@ -728,7 +733,7 @@ export class Player {
       o.x = this.pz; o.v = this.pvz; springStep(o, 'x', 'v', tz, 7.5, 1.0, dt); this.pz = o.x; this.pvz = o.v;
       const gp = this.w.terrain.gradient(this.px, this.pz, 0.3);
       this.climb += (sstep(CLIMB_A, CLIMB_B, gp[0] * this.F[0] + gp[1] * this.F[1]) - this.climb) * (1 - Math.exp(-3 * dt));
-      const hy = ty + BODY.pelvisH - 0.16 * spread * spread - this.reachDrop * 0.75 - this.crouch * 0.42 - CLIMB_DROP * this.climb;
+      const hy = ty + BODY.pelvisH - 0.16 * spread * spread - this.reachDrop * 0.75 - this.crouch * 0.42;
       o.x = this.py; o.v = this.pvy; springStep(o, 'x', 'v', hy, 9, 0.9, dt); this.py = o.x; this.pvy = o.v;
       this.startY = ty;
     } else {
