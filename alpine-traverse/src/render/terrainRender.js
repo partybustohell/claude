@@ -257,7 +257,7 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     float ledge = (1. - wall) * (1. - smoothstep(.0, .05, min(bd.y, bd.z))) * BED_OPEN[i1];
     tone *= 1. - .5 * ledge;
     crack = max(crack, max(.9 * bb * bb, .6 * ledge));
-    alb = vec3(.28, .212, .155) * clamp(tone, .08, 1.5);
+    alb = vec3(.236, .17, .118) * clamp(tone, .08, 1.5);
     // Pale streaks down the faces, a few pale veins across them, lichen.
     float streak = smoothstep(.62, .9, vnoise(vec2(hc * 9., yb * .5 + 3.))) * smoothstep(.4, .7, vnoise(vec2(hc * .9 + 7., yb * .3))) * wall;
     float vn = vnoise(vec2(hc * .8 + yb * .45, yb * 1.3 - hc * .35) + 3.3);

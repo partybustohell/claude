@@ -424,7 +424,9 @@ function bedPlanes(x, z, out) {
 // are missing, a few stand proud), its own bulge, and edges rounded by its
 // own radius; the top of the buttress at a point is the top of the highest
 // bed that reaches it.
-export const BUTTRESS = { x0: 0.85, xl: 0.90, xr: 8.85, zf: -4.79, zb: -1.42, top: 7.4 };
+// zf, zb: where its front and back planes, which run along the sun's rays, pass
+// x0. The top falls to the front end from capY at zf, capM metres per metre.
+export const BUTTRESS = { x0: 0.85, xl: 0.90, xr: 8.85, zf: -6.33, zb: -1.42, top: 7.4, capY: 1.70, capM: 1.2 };
 const BT = BUTTRESS;
 const SUN_SH = SUN[2] / SUN[0], SUN_CS = 1 / Math.hypot(1, SUN_SH); // slope dz/dx of the sun's ground direction
 const faceXL = (z) => { const r = sstep(-3.7, -1.4, z); return BT.xl + 0.45 * r * r; };
@@ -553,24 +555,31 @@ function buttressTop(x, z, h) {
   _d[0] = d0; _d[1] = d1; _d[2] = d2; _d[3] = BT.xr - x;
   _c[0] = _c[3] = z; _c[1] = _c[2] = (x + SUN_SH * z) * SUN_CS;
   const dip = bedDip(x, z), hb = h + dip;
+  // The rounded top of the front end: the rock is worn down to a slope that
+  // rises from the snow at the front plane. Its shadow is the edge of the
+  // shade across the track, square to it and not along the sun's rays.
+  const u = sz - BT.zf;
+  const cap = u > 5 ? 1e9 : BT.capY + BT.capM * u + 0.16 * (noise2(x * 1.1 + 5.3, z * 1.1 - 2.7) - 0.5) + 0.06 * (noise2(x * 3.7, z * 3.7 + 9.1) - 0.5) + dip;
+  if (cap <= hb + 0.02) return NONE;
   bedPlanes(x, z, _Y);
   let riser = 9, edge = NONE;
   for (let k = NB - 1; k >= 0; k--) {
     const y1 = _Y[k + 1];
     if (y1 <= hb + 0.02) break;
     const y0 = _Y[k], T = y1 - y0;
-    if (T < 0.012) continue; // pinched out here
+    if (T < 0.012 || y0 >= cap) continue; // pinched out here, or worn away
     let m = 1e9;
     for (let f = 0; f < 4; f++) { const v = _d[f] - SET[f * NB + k]; if (v < m) m = v; }
     if (m < -0.14) { riser = -m; if (m > edge) edge = m; continue; }
     const cov = m > DEEP[k] ? 1 : bedCover(k);
     if (cov <= 0) {
       // Beside a block. One that barely clears the snow has no face to show.
-      const e = _mLast - 0.12 * sstep(0.22, 0.08, y1 - hb);
+      const e = _mLast - 0.12 * sstep(0.22, 0.08, Math.min(y1, cap) - hb);
       riser = -_mLast; if (e > edge) edge = e;
       continue;
     }
     let y = y0 + T * cov;
+    if (y > cap) { _over = cap - hb; _cov = cov; return cap - dip; }
     _over = y1 - hb; _cov = cov;
     // Snow: drifted against the foot of the bed above, thinning out toward
     // the lip; thin sheets on broad level rock; more of both high up.
@@ -677,27 +686,29 @@ function rockOver(x, z, h) {
     // Wind scoop along the foot of the face toward the track, so that the
     // snow of the bank does not lean against the rock.
     const dl = x - faceXL(z);
-    const sc = sstep(-0.31, -0.17, dl) * sstep(0.45, 0.2, dl) * sstep(BT.zf - 0.12, BT.zf + 0.2, z) * sstep(-0.9, -1.25, z);
+    const sc = sstep(-0.31, -0.17, dl) * sstep(0.45, 0.2, dl) * sstep(BT.zf + 0.3, BT.zf + 1.0, z) * sstep(-0.9, -1.25, z);
     if (sc > 0) h -= 0.2 * sc;
     const y = buttressTop(x, z, h);
-    // Rock value before any snow lodged on it. Snow lies up to the rim of a
-    // level top, but a face is bare to its foot. At the foot the value rises
-    // smoothly to the face, and stays up where the foot lies just under the
-    // snow, so the line where snow meets rock follows the face and not the
-    // lattice.
+    // Rock value before any snow lodged on it. Rock that lies just under the
+    // snow, or barely clears it, counts as snow on rock; a face is bare to
+    // its foot, and at the foot the value rises smoothly to the face, so the
+    // line where snow meets rock follows the face and not the lattice.
     const above = y > h + 0.02, lodged = _lodged, m = above ? sstep(0.02, 0.09, y - h) : 0;
-    let r = above ? m : y > NONE ? sstep(0.16, 0.03, h - y) * sstep(0.03, 0.14, _over) : _edge > -0.15 ? sstep(-0.15, -0.065, _edge) : 0;
+    let r = above ? lerp(ROCK_SNOW, 1, m) : y > NONE ? ROCK_SNOW * sstep(0.16, 0.03, h - y) * sstep(0.03, 0.14, _over) : 0;
+    // Snow within a few centimetres of a block, if the block shows there.
+    const beside = y <= NONE && _edge > -0.15 ? sstep(-0.15, -0.065, _edge) : 0;
     // A lattice point of snow next to one high on a face would be joined to
     // it by a triangle half white: it counts as the foot of the rock. So does
     // snow in a slot one cell wide, with rock standing out of it on both sides.
     if (_hull && r < 0.95) {
-      let step = 0, out = 0;
+      let step = 0, top = NONE, out = 0;
       for (let i = 0; i < 8; i++) {
         const yn = buttressTop(x + NEAR.cell * RING[2 * i], z + NEAR.cell * RING[2 * i + 1], h), d = yn - y;
         if (d > step) step = d;
+        if (yn > top) top = yn;
         if (yn > h + 0.06) out |= 1 << i;
       }
-      r = Math.max(r, sstep(0.06, 0.2, above ? step : step + y - h));
+      r = Math.max(r, sstep(0.06, 0.2, above ? step : top - h), beside * sstep(0.03, 0.15, top - h));
       for (let i = 0; i < 4; i++) if ((out >> RING_OPP[2 * i]) & (out >> RING_OPP[2 * i + 1]) & 1) r = Math.max(r, 0.9);
     }
     _rock = r * lerp(1, ROCK_SNOW, lodged);
