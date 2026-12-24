@@ -403,20 +403,22 @@ void main() {
   // pixels wide however far away the wall is. cliff_side carries the even
   // steps of the size ladder and rock_face_04 the odd ones; each is at zero
   // weight when it changes size.
-  float lv = clamp(log2(px * 2.4) * .7, -2., 3.);
+  float lv = clamp(log2(px * 3.2) * .7, -2., 5.);
   float kA = 2. * floor(lv * .5 + .5), kB = 2. * floor(lv * .5) + 1.;
   float wA = 1. - abs(lv - kA), wB = 1. - wA;
   float sA = exp2(-1.433 * kA) / 46., sB = exp2(-1.433 * kB) / 46.;
   vec2 bw = fl * fl;
   vec2 uax = vec2(wp.z, .17 * wp.z - wp.y) * sA, uaz = vec2(wp.x, -.13 * wp.x - wp.y) * sA + .37;
   vec2 ubx = vec2(wp.z, -.21 * wp.z - wp.y) * sB + .61, ubz = vec2(wp.x, .15 * wp.x - wp.y) * sB;
-  vec2 ax = texture(uRockN, uax).xy * 2. - 1., az = texture(uRockN, uaz).xy * 2. - 1.;
-  vec2 bx = texture(uRock2N, ubx).xy * 2. - 1., bz = texture(uRock2N, ubz).xy * 2. - 1.;
+  // Far faces want the scans a little soft, or they mottle at pixel scale.
+  float sf = smoothstep(1., 4., px), sb = .8 * sf;
+  vec2 ax = texture(uRockN, uax, sb).xy * 2. - 1., az = texture(uRockN, uaz, sb).xy * 2. - 1.;
+  vec2 bx = texture(uRock2N, ubx, sb).xy * 2. - 1., bz = texture(uRock2N, ubz, sb).xy * 2. - 1.;
   // Minified to a few pixels per block the scans lose relief: put it back.
-  vec3 dS = (vec3(0., ax.y, ax.x) * bw.x + vec3(az.x, az.y, 0.) * bw.y) * (wA * 4.0)
-          + (vec3(0., bx.y, bx.x) * bw.x + vec3(bz.x, bz.y, 0.) * bw.y) * (wB * 3.1);
-  vec3 cA = texture(uRockD, uax).rgb * bw.x + texture(uRockD, uaz).rgb * bw.y;
-  vec3 cB = texture(uRock2D, ubx).rgb * bw.x + texture(uRock2D, ubz).rgb * bw.y;
+  vec3 dS = (vec3(0., ax.y, ax.x) * bw.x + vec3(az.x, az.y, 0.) * bw.y) * (wA * mix(4.0, 3.2, sf))
+          + (vec3(0., bx.y, bx.x) * bw.x + vec3(bz.x, bz.y, 0.) * bw.y) * (wB * mix(3.1, 2.5, sf));
+  vec3 cA = texture(uRockD, uax, sb).rgb * bw.x + texture(uRockD, uaz, sb).rgb * bw.y;
+  vec3 cB = texture(uRock2D, ubx, sb).rgb * bw.x + texture(uRock2D, ubz, sb).rgb * bw.y;
   float lum = wA * dot(cA, vec3(.3, .5, .2)) / .105 + wB * dot(cB, vec3(.3, .5, .2)) / .066;
 
   // The data resolves 10 m and reads as smooth cones. Break steep ground into
@@ -427,7 +429,7 @@ void main() {
   // harder it is broken: open snow slopes stay whole.
   vec3 N0 = normalize(vec3(-slope.x, 1., -slope.y));
   float face = smoothstep(.5, 1.1, s0) * rockOK;
-  float w1 = smoothstep(16., 6., px), w2 = smoothstep(7., 2.6, px), w3 = smoothstep(2.6, .9, px);
+  float w1 = smoothstep(13., 5., px), w2 = smoothstep(5.5, 2., px), w3 = smoothstep(2., .7, px);
   vec3 Nf = N0;
   float gully = 0.;
   if (face * (w1 + w2 + w3) > 0.) {
@@ -460,21 +462,29 @@ void main() {
   steep -= face * (.6 * smoothstep(.06, .24, pk) - .12 * f9);
   // Coarse data and wide pixels average slopes down; what is lost goes into
   // the width of the transition, so far faces keep a part cover.
-  steep += .35 * (1. - inI) + .26 * smoothstep(5., 26., px);
-  float soft = .08 + face * (.16 * (1. - w2) + .22 * (1. - w1));
+  steep += .45 * (1. - inI) + .26 * smoothstep(5., 26., px);
+  // Walls shed their snow: on a steep face it holds only where a facet lies
+  // back, on ledges and in gullies.
+  steep += .75 * smoothstep(.6, 1.1, s0);
+  float soft = .08 + face * (.16 * (1. - w2) + .22 * (1. - w1)) + .06 * smoothstep(1.5, 6., px);
   float rk = smoothstep(1.10 - soft, 1.26 + soft, steep) * rockOK;
 
   vec2 sn = (texture(uSnowN, wp.xz / 13.).xy * 2. - 1.) * .30 * smoothstep(1.2, .2, px) + (texture(uSnowN, wp.xz / 91.).xy * 2. - 1.) * .22;
   vec3 Nm = normalize(mix(N0, Nf, mix(.45, 1., rk)));
   vec3 N = normalize(Nm + rk * dS + (1. - rk) * vec3(sn.x, 0., sn.y) * .55);
 
-  // Grey gneiss: the scans supply structure, the tone is set here. Rock out
-  // of the sun reads darker and cooler than the same rock lit.
+  // Grey-brown rock: the scans supply structure, the tone is set here.
   float lit = min(maps.r, vAux.z);
+  // Facets turned nearly edge-on to the low sun sit in each other's shadow.
+  sh = lit * mix(1., smoothstep(-.02, .26, dot(N, uSunDir)), rk * .8);
   vec3 tint = mix(vec3(1.), cB / max(dot(cB, vec3(.3, .5, .2)), .01), .12 * wB);
-  float tone = clamp(1. + 1.5 * (lum - 1.), .2, 2.);
-  vec3 ra = vec3(.170, .170, .176) * tint * tone * (1. + .3 * n0);
-  ra *= mix(vec3(.74, .80, .92), vec3(1.), lit);
+  float tone = clamp(1. + 1.1 * (lum - 1.), .35, 1.7);
+  vec3 ra = vec3(.176, .168, .160) * tint * tone * (1. + .3 * n0);
+  // Rock out of the sun is lit by the snow all around it, far more than the
+  // sky term gives a dark surface: it reads grey, not black or blue. Close
+  // by, rock in the sun is dark; further off the haze lifts both.
+  float far1 = smoothstep(300., 2500., dist);
+  ra *= mix(vec3(3.4, 2.9, 2.5) * (1. - .65 * far1), mix(vec3(.52, .52, .58), vec3(.86, .80, .74), far1), sh);
   vec3 snowAlb = vec3(.900, .915, .940) * (1. + .07 * n1);
 
   // Glacier and firn. Where gentle ice rolls over a convex step it opens in
@@ -511,8 +521,6 @@ void main() {
   s.soft = .3;
   s.spark = 0.;
   s.ao = maps.g * (1. - .3 * rk * clamp(1.15 - lum, 0., 1.)) * (1. - .30 * rk * max(gully, 0.)) * (1. - .45 * crev) * (1. - vAux.y * clamp(vAux.w * 1.6, 0., .45));
-  // Facets turned nearly edge-on to the low sun sit in each other's shadow.
-  sh = lit * mix(1., smoothstep(-.02, .26, dot(N, uSunDir)), rk * .8);
   hazeLit = mix(.25, 1., textureLod(uDemMapI, uvI, 3.5).r * inI + textureLod(uDemMapO, uvO, 1.5).r * (1. - inI));
 #endif
 
