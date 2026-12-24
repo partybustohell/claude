@@ -206,7 +206,18 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
   // Snow does not cling to a face: there the rock shows down to its foot.
   float bare = smoothstep(.76, .80, rockAmt + (nb - .5) * .14 + .3 * smoothstep(.55, .25, N.y));
   Nr = N; rk = 0.; crack = 0.; amb = 1.;
-  if (bare <= 0.) return vec3(0.);
+  if (bare <= 0.) {
+    // Chips of rock fallen from the wall lie on the snow at its foot: the
+    // rock value marks that strip with a few hundredths.
+    float dens = smoothstep(.012, .04, rockAmt) * (1. - smoothstep(.07, .12, rockAmt));
+    if (dens <= 0. || wp.z < -12.) return vec3(0.);
+    vec2 g = wp.xz * 8.5, c = floor(g), f = fract(g);
+    float h1 = hash12(c + 3.3), h2 = hash12(c + 37.1), h3 = hash12(c + 71.7);
+    float r = .08 + .24 * h1 * h1, w = px * 8.5;
+    vec2 q = (f - (.3 + .4 * vec2(h2, h3))) * vec2(1., .65 + .7 * h3);
+    rk = step(1. - .6 * dens, hash12(c + 11.9)) * (1. - smoothstep(r - w, r + w, length(q))) * clamp(2. * r / w, 0., 1.);
+    return vec3(.05, .043, .038);
+  }
   const vec3 LW = vec3(.3, .5, .2);
   vec3 bw = abs(N); bw *= bw; bw *= bw; bw /= bw.x + bw.y + bw.z;
   float wall = 1. - smoothstep(.72, .93, N.y);
@@ -234,9 +245,11 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     crack = max(nrLine(bd.y, WL * (1. + 2. * o0), px) * o0, nrLine(bd.z, WL * (1. + 2. * o1), px) * o1) * wall;
     // The bed above overhangs: dark under its lip, which is as deep as the
     // fracture is open; the shoulder of the bed below catches the sky.
-    float lipW = .05 + .14 * o0 * vnoise(vec2(hs * 2.3 + k * 3.1, 4.4));
-    float bb = (1. - smoothstep(0., lipW, bd.y)) * o0 * wall, bt = (1. - smoothstep(0., .05, bd.z)) * o1 * wall;
-    vec3 bev = vec3(0., bt * bt * .6 - bb * bb * 1.3, 0.);
+    // The lip is a finger to a hand deep and comes and goes along the face.
+    float lipW = .012 + .06 * o0 * vnoise(vec2(hs * 2.3 + k * 3.1, 4.4));
+    float lipOn = smoothstep(.3, .62, vnoise(vec2(hs * 1.9 + k * 9.1, 7.7 + k)));
+    float bb = (1. - smoothstep(0., lipW, bd.y)) * o0 * wall * lipOn, bt = (1. - smoothstep(0., .03, bd.z)) * o1 * wall * lipOn;
+    vec3 bev = vec3(0., bt * bt * .3 - bb * bb * 1.3, 0.);
 
     const float S1 = 1. / 2.3, S2 = 1. / .61;
     vec2 ux = vec2(wp.z, -yb), uz = vec2(wp.x, -yb), uy = vec2(wp.x, -wp.z);
@@ -251,16 +264,16 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     float fol = vnoise(vec2(hc * .9 + 3., yb * 19. + 2.5 * vnoise(vec2(hc * 1.7, yb * 2.3))));
     float grain = mix(.5, vnoise3(wp * 170.), fFine);
     float tone = (.74 + .46 * hash12(vec2(k, 3.7))) * mix(1., lum1, .5) * mix(1., lum2, .4) * (.58 + .84 * mot) * (.9 + .2 * fol) * (.84 + .32 * grain);
-    tone *= (1. - .85 * bb) * (1. + .3 * bt) * mix(1., .82 + .34 * bd.y / (bd.y + bd.z), wall);
+    tone *= (1. - .7 * bb) * (1. + .12 * bt) * mix(1., .82 + .34 * bd.y / (bd.y + bd.z), wall);
     // Dark weathering stains in patches.
     tone *= mix(.5, 1.24, smoothstep(.28, .62, vnoise3(wp * vec3(1.3, 1.9, 1.3) + 7.) * .7 + vnoise3(wp * 4.1 + 2.) * .3));
     // A level top at the foot of the bed above lies under it, out of the light.
     float ledge = (1. - wall) * (1. - smoothstep(.0, .05, min(bd.y, bd.z))) * BED_OPEN[i1];
     tone *= 1. - .5 * ledge;
     crack = max(crack, max(.9 * bb * bb, .6 * ledge));
-    alb = vec3(.236, .17, .118) * clamp(tone, .08, 1.5);
+    alb = vec3(.30, .206, .145) * clamp(tone, .08, 1.5);
     // Pale streaks down the faces, a few pale veins across them, lichen.
-    float streak = smoothstep(.62, .9, vnoise(vec2(hc * 9., yb * .5 + 3.))) * smoothstep(.4, .7, vnoise(vec2(hc * .9 + 7., yb * .3))) * wall;
+    float streak = smoothstep(.56, .86, vnoise(vec2(hc * 9., yb * .5 + 3.))) * smoothstep(.4, .7, vnoise(vec2(hc * .9 + 7., yb * .3))) * wall;
     float vn = vnoise(vec2(hc * .8 + yb * .45, yb * 1.3 - hc * .35) + 3.3);
     float vein = (1. - smoothstep(.0, .013, abs(vn - .5))) * smoothstep(.45, .7, vnoise(vec2(hc * .6 + 11., yb * .6))) * fMid;
     alb = mix(alb, vec3(.36, .35, .33) * clamp(tone, .7, 1.3), max(.7 * streak, .6 * vein));
