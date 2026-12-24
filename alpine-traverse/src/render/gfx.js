@@ -114,7 +114,7 @@ const SH = {
   c0: { hw: 2.4, hh: 1.6, dy: 0.4 }, // dy: centred above the feet, so the box holds the ground around them and the head
   sunRadius: 0.00465, // tan of the sun's angular radius: penumbra radius per metre behind the caster
   maxPenumbra: 0.035, // widest filter radius, metres (casters about 7.5 m away)
-  bias: 0.0003, // metres along the light. Terrain is drawn by its faces turned away from the sun, so lit ground needs none
+  bias: 0.0003, // metres along the light. Small: the terrain goes into the maps by both sides (its depth materials are THREE.DoubleSide), and the lookups are lifted off the surface instead (uShOfs)
 };
 // Appended to every caster's fragment shader: the depth also goes to the
 // colour target in two bytes, which the shading reads to find how far the
@@ -375,7 +375,8 @@ class Shadows {
     });
     shared.uShLit = U(this.lit.texture);
     shared.uShLitR = U(new THREE.Vector4(0, 0, 1 / (LIT.size * LIT.cell), LIT.cell));
-    this.litScene = null; // built when the terrain's height textures are first seen (render)
+    this.litScene = null; // built on the first render after setGround()
+    this.ground = null;
     this.farDone = false;
     this.fitFar();
     this.fitNear(0, 0, 0);
@@ -451,16 +452,21 @@ class Shadows {
     renderer.setClearColor(prevCol, prevAlpha);
     for (const [o, m, vis] of swapped) { o.material = m; o.visible = vis; }
     scene.background = prevBg;
-    if (target === this.near) this._renderLit(renderer, swapped);
+    if (target === this.near) this._renderLit(renderer);
+  }
+
+  // The terrain's height textures and where they lie (TerrainRender.uni:
+  // uHeight, uImprint, uNearRect, uNearSize, uImpRect), which the sunlit-ground
+  // map is computed from. Until this is called that map stays empty.
+  setGround(uniforms) {
+    this.ground = uniforms;
   }
 
   // The sunlit-ground map, once per frame, from the near shadow map just
-  // drawn. The height textures are the terrain's own: they are taken from the
-  // first terrain material met among the casters.
-  _renderLit(renderer, meshes) {
+  // drawn.
+  _renderLit(renderer) {
     if (!this.litScene) {
-      let g = null;
-      for (const [, m] of meshes) { const u = m && m.uniforms; if (u && u.uHeight && u.uImprint && u.uNearRect && u.uImpRect) { g = u; break; } }
+      const g = this.ground;
       if (!g) return;
       const S = this.shared;
       const mat = new THREE.ShaderMaterial({
@@ -557,6 +563,7 @@ export class Gfx {
     this.sceneFar.add(sky);
 
     this.terrain = new TerrainRender(world, this.shared, opts);
+    this.shadows.setGround(this.terrain.uni);
     for (const m of this.terrain.staticFar) this.sceneFar.add(m);
     for (const m of this.terrain.staticNear) this.sceneNear.add(m);
     for (const L of this.terrain.clip) this.sceneNear.add(L.mesh);
