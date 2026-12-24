@@ -2,9 +2,9 @@
 // back from the grip, legs solved from the planted boots. Torso and head are
 // drawn only into the shadow map, so the shadow on the snow is complete.
 import * as THREE from 'three';
-import { BODY, POSE, STOOP_FWD, STOOP_DROP, stoopOf } from '../sim/player.js';
+import { BODY, POSE } from '../sim/player.js';
 import { COMMON, SURFACE } from './glsl.js';
-import { buildAxe, buildGloveOnAxe, buildLeftGlove, buildBoot, buildLimb, buildTorso, buildHead, HAND, BOOT } from './props.js';
+import { buildAxe, buildGloveOnAxe, buildGauntlet, buildLeftGlove, buildBoot, buildLimb, buildTorso, buildHead, HAND, BOOT } from './props.js';
 
 // One material for everything the climber wears and holds (and the loose snow lumps).
 // Vertex inputs: color = linear albedo, pbr = (roughness, metalness), and optionally
@@ -55,7 +55,10 @@ varying vec4 vFab;
 
 // Woven cloth reads darker and less saturated than its nominal colour: threads shadow each
 // other and their surface scatters a little colourless light.
-const float CLOTH_SELF = .5, CLOTH_SAT = .72;
+const float CLOTH_SELF = .5, CLOTH_SAT = 1.;
+// Extra sky light and light off the sunlit slopes on shell cloth standing in shade.
+const vec2 OPEN_SHADE = vec2(1.5, .22);
+const float HIDE_SHADE = .5;
 
 // Tilt the normal by a height field h (metres) known only per fragment (after M. Mikkelsen,
 // "Bump mapping unparametrized surfaces on the GPU").
@@ -74,9 +77,13 @@ vec3 envRefl(vec3 R, float blur, float lit) {
   // Thin haze and the white peaks all round also take most of the blue out of what a tool mirrors.
   sky = mix(sky, vec3(.34, .42, .54), blur * .8);
   sky = mix(sky, vec3(dot(sky, vec3(.3, .5, .2))) * vec3(1.03, 1., .96), .75);
+  // in the shade of the buttress much of what a tool mirrors overhead is dark rock, not sky
+  sky *= mix(.4, 1., lit);
   float sd = max(dot(R, uSunDir), 0.);
   sky += vec3(1., .78, .5) * (.06 * pow(sd, 6.) + .35 * pow(sd, mix(90., 24., blur)));
-  vec3 ground = mix(vec3(.10, .17, .30), vec3(.80, .70, .58), lit);
+  // the ground on the far side from a low sun lies in the shadow of whoever holds the thing
+  float lee = smoothstep(-.7, .1, dot(R.xz, uSunDir.xz) / max(length(R.xz) * length(uSunDir.xz), 1e-4));
+  vec3 ground = mix(vec3(.10, .17, .30), vec3(.80, .70, .58), lit * mix(.3, 1., lee));
   // sky and ground meet in a soft band, also on polished metal: no tone step at the horizon
   float w = .14 + blur * .5;
   return mix(ground, sky, smoothstep(-w, w, R.y));
@@ -97,10 +104,11 @@ void main() {
     return;
   }
   float cloth = step(.25, vFab.z), shell = smoothstep(.6, .9, vFab.z), vis = vFab.w;
+  float hide = (1. - cloth) * smoothstep(.1, .2, vFab.z);     // glove leather
 
   // ---- micro relief
   float h = 0.;
-  vec3 yarnAmb = vec3(0.);
+  vec3 yarnAmb = vec3(0.), yarnCol = vec3(0.);
   if (cloth > .5) {
     vec2 uv = vFab.xy;                      // one unit = one ripstop square (4.5 mm)
     vec2 fw2 = fwidth(uv);
@@ -130,7 +138,8 @@ void main() {
     vec3 yarn = mix(vec3(dot(alb, vec3(.2126, .7152, .0722))), alb, CLOTH_SAT)
       * (1. + grid * .045 + weave * .08 + fibre * mix(.26, .12, shell));
     float selfSh = mix(.7, CLOTH_SELF, shell);
-    alb = yarn * selfSh + mix(.02, .015, shell);
+    yarnCol = yarn;
+    alb = yarn * selfSh + mix(.02, .006, shell);
     yarnAmb = yarn * (1. - selfSh) + .035 * (1. - shell);   // the nap of a softshell also scatters skylight
     // two rows of topstitching beside every seam
     float sw = fwidth(seam) + 1e-4;
@@ -180,6 +189,9 @@ void main() {
   float side = .16 + .84 * pow(clamp(1. - N.y, 0., 1.), 1.5);
   col += s.alb * uBounce * vec3(1.16, 1.1, .99) * max(lit - sh, 0.) * side * s.ao;
 
+  // Gloves in open shade keep their warm brown: light off the sunlit slopes, not only the blue sky.
+  col += s.alb * uBounce * HIDE_SHADE * (1. - lit) * hide * s.ao;
+
   vec3 H = normalize(V + uSunDir);
   float ndh = max(dot(N, H), 0.), vdh = max(dot(V, H), 0.);
   if (cloth > .5) {
@@ -189,10 +201,14 @@ void main() {
     col += alb * uSunCol * shw * max(wrap - lam, 0.) * .5;
     // fibres catch the light at grazing angles
     float fz = pow(clamp(1. - nv, 0., 1.), 3.);
-    vec3 sheen = mix(alb, vec3(dot(alb, vec3(.3, .5, .2))), .3) * 1.5 + .025;
+    vec3 sheen = mix(alb, vec3(dot(alb, vec3(.3, .5, .2))), mix(.3, .12, shell)) * 1.5 + mix(.025, .008, shell);
     vec3 ambE = uSkyAmb * (.55 + .45 * N.y) + uBounce * mix(.18, 1., lit) * (.5 - .5 * N.y);
     col += sheen * fz * (uSunCol * shw * (.25 + .75 * wrap) + ambE * s.ao) * mix(.3, .6, shell);
     col += yarnAmb * ambE * s.ao;
+    // Thin bright shell cloth in open shade: the climber stands clear of the ground, under the whole sky
+    // and facing sunlit slopes, and the cloth lets that light through. It stays far brighter than the
+    // shaded snow at the feet.
+    col += yarnCol * (uSkyAmb * (.3 + .7 * max(N.y, 0.)) * OPEN_SHADE.x + uBounce * OPEN_SHADE.y) * (1. - lit) * shell * s.ao;
     // soft gloss of the coated face; softshell has none
     float gl = pow(ndh, 22.) * .06 + pow(ndh, 90.) * .06;
     col += uSunCol * sh * smoothstep(0., .2, ndl) * gl * shell;
@@ -236,7 +252,7 @@ export function makePropMaterials(shared, snowy = 0) {
 }
 
 const v = () => new THREE.Vector3();
-const _a = v(), _b = v(), _c = v(), _x = v(), _y = v(), _z = v(), _m = new THREE.Matrix4();
+const _a = v(), _b = v(), _c = v(), _x = v(), _y = v(), _z = v();
 
 // Place a mesh modelled along +Y so it runs from a to b, rolled so +X faces `side`.
 function span(mesh, a, b, side, restLen) {
@@ -275,6 +291,9 @@ const smooth01 = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 const SHIN = BODY.shin - 0.06;                       // knee to the ankle point inside the boot shaft
 const LEG_MAX = (BODY.thigh + SHIN) * 0.985;         // limbs stop short of dead straight, so joints never snap
 const ARM_MAX = (BODY.upperArm + BODY.foreArm) * 0.985;
+const FORE_R = BODY.foreArm + HAND.gauntlet;          // right elbow to the wrist joint: sleeve, then the gauntlet of the glove
+const ARM_R_MAX = (BODY.upperArm + FORE_R) * 0.985;
+const YOKE = 0.19;                                   // rest length of a shoulder yoke, m
 const SHOULDER_GIVE = 0.09;                          // m a reaching shoulder comes forward with the arm
 const HEAD_CLEAR = 0.15;                            // m the right arm's line keeps from the eye
 const SHOULDER_CLEAR = 0.2;                          // m a shoulder keeps below a camera that is over it
@@ -294,21 +313,27 @@ export class Climber {
       return m;
     };
     // Trousers are the same dark softshell grey as the hem modelled on the boots.
-    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.30, 0.055, 0.02], TROUSER = [0.10, 0.10, 0.105];
+    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.31, 0.042, 0.019], CUFF = [0.21, 0.032, 0.020], TROUSER = [0.10, 0.10, 0.105];
+    // rust panel over the top of the forearm, orange underneath
+    const SLEEVE = { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST }, panel: { under: 20, top: 140 }, cuffColor: CUFF, cuffLen: 0.075, cuffKind: 'shell' };
     this.axe = add(buildAxe());
     this.glove = add(buildGloveOnAxe());
     this.lglove = add(buildLeftGlove());
-    this.foreR = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST } }));
+    this.foreR = add(buildLimb(BODY.foreArm, 0.066, 0.042, ORANGE, 0.82, SLEEVE));
     this.upperR = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006 }));
     // Same sleeves on both arms: the left one shows at the frame edge when looking down.
-    this.foreL = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, mirror: true, band: { from: 0.74, to: 0.93, color: RUST } }));
+    this.foreL = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { ...SLEEVE, mirror: true }));
     this.upperL = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006, mirror: true }));
     this.boots = [add(buildBoot(-1)), add(buildBoot(1))];
     this.thigh = [0, 1].map(() => add(buildLimb(BODY.thigh, 0.082, 0.064, TROUSER, 0.85, { wrinkle: 0.005 })));
     this.shin = [0, 1].map(() => add(buildLimb(BODY.shin, 0.064, 0.052, TROUSER, 0.85, { wrinkle: 0.005 })));
     this.torso = add(buildTorso(), true);
+    // Shadow-only shoulder yokes: the trunk is one rigid piece and the shoulders give with the arms,
+    // so these fill between the base of the neck and each shoulder joint.
+    this.yoke = [0, 1].map(() => add(buildLimb(YOKE, 0.088, 0.080, ORANGE, 0.82), true));
     this.head = add(buildHead(), true);
-    this.wristL = new THREE.Vector3(...HAND.wrist);
+    this.gauntlet = add(buildGauntlet());
+    this.jointL = new THREE.Vector3(...HAND.joint);
     this.fdirL = new THREE.Vector3(...HAND.forearmDir);
   }
 
@@ -375,10 +400,11 @@ export class Climber {
 
     // Right arm back from the wrist. At full reach the shoulder comes forward with the
     // arm; past that both sleeves lengthen together rather than the forearm alone.
-    const wrist = v().copy(this.wristL).applyMatrix4(this.axe.matrix);
+    // The arm is solved to the wrist joint; the sleeve stops short of it and the gauntlet covers the rest.
+    const wrist = v().copy(this.jointL).applyMatrix4(this.axe.matrix);
     const fdir = v().copy(this.fdirL).transformDirection(this.axe.matrix);
     _c.subVectors(wrist, shR);
-    const reach = _c.length(), pull = clamp(reach - ARM_MAX, 0, SHOULDER_GIVE);
+    const reach = _c.length(), pull = clamp(reach - ARM_R_MAX, 0, SHOULDER_GIVE);
     shR.addScaledVector(_c, pull / reach);
     // The reaching arm passes beside the head, not through it: where the line from shoulder
     // to wrist comes within HEAD_CLEAR of the eye, the shoulder gives way.
@@ -387,15 +413,17 @@ export class Climber {
     hq.copy(shR).addScaledVector(_c, tc).sub(cam);
     const hd = hq.length();
     if (hd < HEAD_CLEAR && hd > 1e-4) shR.addScaledVector(hq, Math.min(0.12, (HEAD_CLEAR - hd) / (1 - tc)) / hd);
-    const kR = Math.max(1, wrist.distanceTo(shR) / ARM_MAX);
-    const hint = v().copy(wrist).addScaledVector(fdir, 0.3).addScaledVector(right, 0.12).addScaledVector(up, -0.05);
+    const kR = Math.max(1, wrist.distanceTo(shR) / ARM_R_MAX);
+    const hint = v().copy(wrist).addScaledVector(fdir, 0.3).addScaledVector(right, 0.30).addScaledVector(up, 0.03).addScaledVector(fwd, 0.17);
     // A folded arm right under the camera turns its elbow away from it.
     _c.copy(shR).add(wrist).multiplyScalar(0.5).sub(cam);
     const near = _c.length();
     hint.addScaledVector(_c, 0.8 * smooth01((0.34 - near) / 0.15) / near);
-    const elbow = bend(shR, wrist, BODY.upperArm * kR, BODY.foreArm * kR, hint, v());
+    const elbow = bend(shR, wrist, BODY.upperArm * kR, FORE_R * kR, hint, v());
+    const cuff = v().lerpVectors(elbow, wrist, BODY.foreArm / FORE_R);
     span(this.upperR, shR, elbow, right, BODY.upperArm);
-    span(this.foreR, elbow, wrist, right, BODY.foreArm);
+    span(this.foreR, elbow, cuff, right, BODY.foreArm);
+    span(this.gauntlet, _b.lerpVectors(cuff, elbow, HAND.tuck / (BODY.foreArm * kR)), wrist, right, HAND.gauntlet + HAND.tuck);
 
     // Left arm: the hand keeps its place under the shoulder as the trunk stoops, and
     // stays within the arm's length. Elbow back and a little out.
@@ -426,10 +454,13 @@ export class Climber {
       span(this.shin[s], knee, ankle, right, BODY.shin);   // the mesh is cut to the boot top; the leg ends inside it
     }
 
+    span(this.yoke[0], _a.copy(shC).addScaledVector(up, -0.03), shL, fwd, YOKE);
+    span(this.yoke[1], _a, shR, fwd, YOKE);
     // Shadow-only trunk between the hips and the neck.
     this.torso.matrix.makeBasis(right, _c.copy(up).multiplyScalar(spineK), v().copy(fwd).negate()).setPosition(hipC);
-    // Joint positions of this update, for tools and tests.
-    this.rig = { neck, hipC, shR, shL, elbow, elbowL, wrist, lh, hips, knees, ankles, pull };
+    // Joint positions of this update, for tools and tests. wrist: the end of the right sleeve (where the
+    // forearm mesh stops); hand: the wrist joint inside the glove.
+    this.rig = { neck, hipC, shR, shL, elbow, elbowL, wrist: cuff, hand: wrist, lh, hips, knees, ankles, pull };
     for (const c of this.object.children) c.matrixWorldNeedsUpdate = true;
   }
 }

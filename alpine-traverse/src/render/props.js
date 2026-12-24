@@ -375,7 +375,7 @@ const GRIP_Y0 = 0.200, GRIP_Y1 = 0.262;         // rubber grip band, low on the 
 const FERRULE_Y0 = 0.074, FERRULE_Y1 = 0.098;   // steel sleeve that holds the spike
 
 const STEEL = [0.62, 0.62, 0.635];
-const TEAL = [0.17, 0.55, 0.46];
+const TEAL = [0.16, 0.45, 0.37];
 const ALU = [0.74, 0.75, 0.74];
 const INK = [0.012, 0.014, 0.016];
 
@@ -568,8 +568,8 @@ function headPaint(x, y, z, nx, ny, nz, o) {
 
 // ── adze ─────────────────────────────────────────────────────────────────
 // d = z − ADZE_Z0 runs along the adze; u (as axeClearance uses it) is d / ADZE_LEN.
-const ADZE_Z0 = 0.004, ADZE_L0 = 0.084, ADZE_LEN = 0.110, ADZE_SAG = 0.0055, ADZE_BEVEL = 0.0052;
-const ADZE_D5 = HEAD_KEEP - ADZE_Z0, ADZE_DS = ADZE_LEN - ADZE_SAG, ADZE_WEND = 0.0380;
+const ADZE_Z0 = 0.004, ADZE_L0 = 0.084, ADZE_LEN = 0.132, ADZE_SAG = 0.0055, ADZE_BEVEL = 0.0052;
+const ADZE_D5 = HEAD_KEEP - ADZE_Z0, ADZE_DS = ADZE_LEN - ADZE_SAG, ADZE_WEND = 0.0400;
 const ADZE_W5 = 0.0125 + 0.0185 * Math.pow(ADZE_D5 / ADZE_L0, 1.25);
 const ADZE_M5 = 0.0185 * 1.25 * Math.pow(ADZE_D5 / ADZE_L0, 0.25) / ADZE_L0;
 const ADZE_FLARE = ADZE_WEND - ADZE_W5 - ADZE_M5 * (ADZE_DS - ADZE_D5) * 0.5;
@@ -589,7 +589,7 @@ function adzeTop(u) { return adzeTopAt(u * ADZE_LEN); }
 function adzeHalfW(u) { return adzeHalfWAt(u * ADZE_LEN); }
 function adzeThick(u) { return adzeThickAt(u * ADZE_LEN); }
 const adzeEdgeD = (x) => ADZE_LEN - ADZE_SAG * (x / ADZE_WEND) * (x / ADZE_WEND);   // the cutting edge, gently convex
-const ADZE_HOLE = { c: [0.077, 0], ra: 0.0175, rb: 0.0120 };                          // oval lightening hole (d, x)
+const ADZE_HOLE = { c: [0.091, 0], ra: 0.0190, rb: 0.0125 };                          // oval lightening hole (d, x)
 
 // Plate with one elliptical hole, meshed as rays from the hole rim out to the outline (plan
 // coordinates p, q). Each ray is a closed section — top rows out, bottom rows back — and the
@@ -915,12 +915,12 @@ const FINGER_DEF = [
   { mcp: [0.016, 0.000, -0.093], len: [0.045, 0.029, 0.025], rad: [0.0129, 0.0122, 0.0115, 0.0106] },
   { mcp: [0.038, -0.004, -0.083], len: [0.036, 0.022, 0.022], rad: [0.0120, 0.0111, 0.0103, 0.0096] },
 ];
-const LEATHER = [0.35, 0.18, 0.088];
-const LEATHER_SIDE = [0.165, 0.080, 0.039];
-const LEATHER_PALM = [0.205, 0.120, 0.070];
-const LEATHER_BACK = [0.105, 0.066, 0.045];
-const GLOVE_FABRIC = [0.19, 0.205, 0.23];
-const GLOVE_CUFF = [0.070, 0.056, 0.046];
+const LEATHER = [0.21, 0.10, 0.048];
+const LEATHER_SIDE = [0.085, 0.042, 0.022];
+const LEATHER_PALM = [0.20, 0.115, 0.065];
+const LEATHER_BACK = [0.052, 0.062, 0.078];
+const GLOVE_FABRIC = [0.068, 0.081, 0.10];
+const GLOVE_CUFF = [0.045, 0.034, 0.028];
 const WEBBING = [0.016, 0.016, 0.019];
 const THREAD = [0.50, 0.36, 0.21];
 const WELT = [0.115, 0.052, 0.024];
@@ -1367,7 +1367,10 @@ const GRIP = (() => {
   const ra = mul3(R, anchorLocal);
   const T = [anchorAxe[0] - ra[0], anchorAxe[1] - ra[1], anchorAxe[2] - ra[2]];
   const toLocal = (p) => mulT3(R, [p[0] - T[0], p[1] - T[1], p[2] - T[2]]);
-  const forearmDir = norm3([-0.10, 0.90, 0.36]);
+  // The glove itself ends in a short stub at the wrist; the gauntlet is a separate piece that
+  // runs up the forearm wherever the arm comes from (buildGauntlet). forearmDir is the way the
+  // forearm leaves the wrist when the hand rests on a planted axe, in the axe frame.
+  const forearmDir = norm3([-0.35, 0.91, 0.23]);
   const cuffDir = mulT3(R, forearmDir);
   const pose = {
     fingers: [
@@ -1377,14 +1380,29 @@ const GRIP = (() => {
       { splay: 7, curl: [68, 88, 40], drift: [0.0, 0.0, 0.0] },
     ],
     thumb: [null, [-0.031, 0.744, 0.012], [-0.029, 0.720, -0.008], [-0.017, 0.702, -0.024]].map((p) => (p ? toLocal(p) : [-0.028, -0.010, -0.024])),
-    cuffDir, cuffPre: 0.016, cuffPost: 0.070, cuffTuck: 0.012, cuffR0: 0.0305, cuffR1: 0.0355, strapAt: 0.012,
+    cuffDir, cuffPre: 0.016, cuffPost: 0.022, cuffTuck: 0.004, cuffR0: 0.0305, cuffR1: 0.0318, strapAt: 0.012,
   };
-  const wrist = [T[0] + forearmDir[0] * pose.cuffPost, T[1] + forearmDir[1] * pose.cuffPost, T[2] + forearmDir[2] * pose.cuffPost];
-  return { R, T, pose, wrist, forearmDir };
+  return { R, T, pose, forearmDir };
 })();
 
 const r4 = (v) => v.map((q) => Math.round(q * 1e4) / 1e4);
-export const HAND = { wrist: r4(GRIP.wrist), forearmDir: r4(GRIP.forearmDir) };
+// Wrist joint and resting forearm direction in the axe frame; length of gauntlet that shows between
+// the wrist and the end of the sleeve, and how far it runs on inside the sleeve.
+export const HAND = { joint: r4(GRIP.T), forearmDir: r4(GRIP.forearmDir), gauntlet: 0.052, tuck: 0.014 };
+
+// The glove's gauntlet: modelled along +Y from inside the sleeve (y = 0) down to the wrist.
+export function buildGauntlet() {
+  return buildLimb(HAND.gauntlet + HAND.tuck, 0.0362, 0.0312, GLOVE_CUFF, 0.66, { kind: 'leather', wrinkle: 0.0016 });
+}
+
+// Marks a glove for the prop shader (fab.z = HIDE: worn leather, not cloth).
+const HIDE = 0.2;
+function hideAttr(g) {
+  const n = g.attributes.position.count, fab = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { fab[i * 4 + 2] = HIDE; fab[i * 4 + 3] = 1; }
+  g.setAttribute('fab', new THREE.BufferAttribute(fab, 4));
+  return g;
+}
 
 export function buildGloveOnAxe() {
   const { R, T, pose } = GRIP, hand = makeHand(pose);
@@ -1411,7 +1429,7 @@ export function buildGloveOnAxe() {
     o[0] *= k; o[1] *= k; o[2] *= k;
   };
   const part = meshSDF(field, mn, mx, 0.0027, paint);
-  return combineParts([part, ...sewGlove(hand, part, toLocal, 1), transformPart(hand.buckle(), R, T)]);
+  return hideAttr(combineParts([part, ...sewGlove(hand, part, toLocal, 1), transformPart(hand.buckle(), R, T)]));
 }
 
 // Relaxed left glove. Frame: origin at the wrist (cuff end), fingers hang along −Y, palm → +X.
@@ -1431,7 +1449,7 @@ export function buildLeftGlove() {
   const parts = [part, ...sewGlove(hand, part, (x, y, z, o) => { o[0] = x; o[1] = y; o[2] = z; }, 0), hand.buckle()];
   // mirror to a left hand and stand it up: (x, y, z) → (−y, z − cuffPost, x)
   for (const p of parts) transformPart(p, [0, -1, 0, 0, 0, 1, 1, 0, 0], [0, -pose.cuffPost, 0]);
-  return combineParts(parts);
+  return hideAttr(combineParts(parts));
 }
 
 // ══════════════════════════════════════════════════════════════ BOOT ════
@@ -1874,8 +1892,10 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
   const L = length, wr = opts.wrinkle || 0, band = opts.band || null, TAU = 2 * Math.PI;
   const lum = 0.2126 * colorLinear[0] + 0.7152 * colorLinear[1] + 0.0722 * colorLinear[2];
   const shell = (opts.kind || (lum < 0.08 ? 'softshell' : 'shell')) === 'shell';
+  // cloth class for the shader: 1 shell · 0.5 softshell or knit · HIDE glove leather (no weave, a leather grain instead)
+  const CLS = opts.kind === 'leather' ? HIDE : shell ? 1 : 0.5, cuffCls = opts.cuffKind === 'shell' ? 1 : 0.5;
   const cuffOn = !!(wr && shell && band && band.to > 0.85 && opts.cuff !== false);
-  const sC = cuffOn ? Math.max(band.from, 1 - 0.048 / L) : 9, HEM = 0.009, sTop = cuffOn ? 1 + HEM / L : 1;
+  const sC = cuffOn ? Math.max(band.from, 1 - (opts.cuffLen || 0.048) / L) : 9, HEM = 0.009, sTop = cuffOn ? 1 + HEM / L : 1;
   const rm = (r0 + r1) / 2;
   const seed = ((L * 131.7 + r0 * 977.3 + r1 * 311.9) % 17) + (opts.seed !== undefined ? opts.seed : (limbSerial++) * 5.3);
   const NR = opts.radialSegments || (wr ? (shell ? 96 : 72) : 16);
@@ -2016,14 +2036,14 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
     const row = rows[j];
     for (let i = 0; i < nCols; i++) {
       const c = cols[i], k = j * nCols + i;
-      let r, y, th = c.phi, vis = 1, cls = shell ? 1 : 0.5, base = colorLinear, rg = rough, shade = 1;
+      let r, y, th = c.phi, vis = 1, cls = CLS, base = colorLinear, rg = rough, shade = 1, garment = true;
       if (row.kind === 1) {
         const s = row.s;
         shape(c.phi, s, row.side, c.seam);
         r = o.r; y = s * L + o.dy; vis = o.vis; th += twist(s);
         const cs = s + row.side * 1e-4;
         if (cuffOn && cs > sC) {
-          base = cuffCol; cls = 0.5; rg = Math.min(1, rough + 0.08);
+          base = cuffCol; cls = cuffCls; garment = false; rg = Math.min(1, rough + 0.08);
           if (o.tab > 0) { base = [mix(cuffCol[0], tabCol[0], o.tab), mix(cuffCol[1], tabCol[1], o.tab), mix(cuffCol[2], tabCol[2], o.tab)]; }
         } else if (band && !cuffOn && cs > band.from && cs < band.to) base = band.color;
         else if (c.panel) base = panelCol;
@@ -2046,7 +2066,7 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
       col[k * 3] = base[0] * shade; col[k * 3 + 1] = base[1] * shade; col[k * 3 + 2] = base[2] * shade;
       // roughness; the metal slot of a garment carries "on a seam" as a negative value (1 on the
       // seam line, half that 2 mm away) for the stitching in the prop shader
-      pbr[k * 2] = rg; pbr[k * 2 + 1] = wr && cls === (shell ? 1 : 0.5) && row.kind !== 3 ? -0.5 * c.seam : 0;
+      pbr[k * 2] = rg; pbr[k * 2 + 1] = wr && garment && CLS >= 0.5 && row.kind !== 3 ? -0.5 * c.seam : 0;
       // weave coordinates follow the surface: over the end domes v runs on along the arc
       const vv = row.kind === 0 ? -r0 * row.a : row.kind === 2 ? L + r1 * row.a : y;
       fab[k * 4] = c.u; fab[k * 4 + 1] = vv / WEAVE_PITCH; fab[k * 4 + 2] = cls; fab[k * 4 + 3] = vis;
@@ -2128,7 +2148,8 @@ export function buildTorso() {
     const hips = ellipsoidd(x, y + 0.03, z, 0.165, 0.11, 0.118);
     d = smin(d, hips, 0.04);
     const belt = Math.max(d - 0.006, Math.abs(y - 0.05) - 0.03);
-    const pack = rboxd(x, y - 0.30, z - 0.155, 0.115, 0.165, 0.055, 0.045);
+    // a soft pack, fuller low down, rounding into the back
+    const pack = smin(ellipsoidd(x, y - 0.25, z - 0.16, 0.13, 0.15, 0.085), ellipsoidd(x, y - 0.40, z - 0.145, 0.115, 0.12, 0.07), 0.05);
     o[0] = d; o[1] = belt; o[2] = pack;
   };
   const t = [0, 0, 0];
