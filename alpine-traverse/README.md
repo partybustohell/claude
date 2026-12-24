@@ -11,8 +11,8 @@ the 30 s reference pass covers the first 13 m.
   strongest real-time 3D stack that could be run and tested there.
 - The route, the snow track, the climber, the axe, the sky and the sound are
   generated from code at start-up. The surrounding mountains are real terrain:
-  open elevation data of a ridge in the Zillertal Alps, mirrored, rotated and
-  exaggerated 1.5x in height (`public/dem/`). Rock and snow surface detail comes
+  open elevation data of a ridge crest in the Alaska Range (62.7719 N,
+  151.7632 W), rotated and exaggerated 1.5x in height (`public/dem/`). Rock and snow surface detail comes
   from CC0 scanned materials (`public/tex/`). Sources are listed under Credits.
 - The reference film is not part of the game or the repository.
 
@@ -177,9 +177,13 @@ Re-run the second command after any change to the terrain shape in `src/sim/terr
 Libraries: three.js (MIT), Vite (MIT).
 
 Elevation data: Terrain Tiles on AWS Open Data (Mapzen/Tilezen terrarium tiles),
-which for this area combine the Austrian 10 m digital terrain model
-(data.gv.at, CC BY 4.0), EU-DEM (produced using Copernicus data and information
-funded by the European Union) and SRTM (NASA/USGS, public domain).
+which for this area combine these sources:
+
+- ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery
+  and funded under National Science Foundation awards 1043681, 1559691, and
+  1542736.
+- United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data
+  courtesy of the U.S. Geological Survey.
 
 Surface scans: `cliff_side`, `rock_face_04`, `snow_01`, `snow_02` from Poly Haven
 (CC0).
