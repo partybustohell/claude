@@ -286,7 +286,7 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
       float sc = i == 0 ? 17. : 8.;
       vec2 g = wp.xz * sc + float(i) * 17.3, c = floor(g), f = fract(g);
       float h1 = hash12(c + 3.3), h2 = hash12(c + 37.1), h3 = hash12(c + 71.7);
-      if (hash12(c + 11.9) < 1. - (i == 0 ? .5 : .4) * dens) continue;
+      if (hash12(c + 11.9) < 1. - (i == 0 ? .3 : .25) * dens) continue;
       float r = .13 + .17 * h1, w = px * sc;
       // An angular outline: a disc cut by two chords.
       float an = 6.283 * h3;
@@ -294,13 +294,14 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
       float dq = max(length(q) - r, max(dot(q, e1) - r * (.45 + .4 * h2), dot(q, e2) - r * (.5 + .4 * h1)));
       // Snow lies over one side, more or less of it.
       float sunk = smoothstep(-.3 * r, .5 * r, q.y + (h1 - .3) * r + .25 * r * (nb - .5));
-      float body = (1. - smoothstep(-w, w, dq)) * clamp(2. * r / w, 0., 1.);
-      float a = body * (1. - .7 * sunk);
-      float pit = .3 * (1. - smoothstep(0., .9 * r, dq)) * (1. - body) * clamp(r / w, 0., 1.);
-      vec3 tint = vec3(.155, .13, .11) * (.7 + .6 * h2) * (.8 + .4 * vnoise(g * 9.));
+      float body = (1. - smoothstep(-w - .3 * r, w + .15 * r, dq)) * clamp(2. * r / w, 0., 1.);
+      // Rimed and half buried, a chip is little darker than a dimple in the snow.
+      float a = body * (1. - .7 * sunk) * .62;
+      float pit = .22 * (1. - smoothstep(0., .9 * r, dq)) * (1. - body) * clamp(r / w, 0., 1.);
+      vec3 tint = vec3(.21, .185, .165) * (.7 + .6 * h2) * (.8 + .4 * vnoise(g * 9.));
       if (a + pit > rk) { rk = a + pit; col = mix(vec3(.30, .34, .40), tint, a / (a + pit + 1e-4)); }
     }
-    amb = 1.3;
+    amb = 1.15;
     return col;
   }
   const vec3 LW = vec3(.3, .5, .2);
