@@ -70,11 +70,20 @@ export function crestY(z) {
   return y;
 }
 
+// 0 up to the top of the step, 1 on the crest beyond it: there the banks of the
+// trodden line are shaped by crestBanks() and the forms that follow the step.
+const crestNew = (z) => sstep(-6.3, -7.3, z);
+
 // How far the edge of the crest top stands out beyond its narrowest: the top
 // is broad where the step comes up onto it and keeps changing width after.
 // The left lip stays close to the track just past the step.
 function lipOut(z, side) {
-  if (side < 0) return 0.6 * sstep(-7.0, -8.1, z) * sstep(-9.9, -8.8, z) + 0.5 * sstep(-10.5, -12.5, z) * Math.max(0, 0.15 + noise2(z * 0.23, 4.4));
+  const n = crestNew(z);
+  if (side < 0) {
+    const was = n < 1 ? 0.6 * sstep(-7.0, -8.1, z) * sstep(-9.9, -8.8, z) + 0.5 * sstep(-10.5, -12.5, z) * Math.max(0, 0.15 + noise2(z * 0.23, 4.4)) : 0;
+    // Past the step the left flank breaks over close beside the trodden line.
+    return n > 0 ? lerp(was, -0.2 + 0.07 * (1 + noise2(z * 0.31, 4.4)), n) : was;
+  }
   return 0.35 * sstep(-6.0, -7.4, z) * (0.6 + noise2(z * 0.21, 7.7));
 }
 
@@ -130,13 +139,16 @@ function plates(x, z, cell, seed) {
 // (h < 0). Each is a rounded whaleback in its own frame: long axis turned `yaw`
 // from the route toward the right, half-length a, half-width b on its left and
 // c on its right (a short side reads as a rolled edge), plateau `top` (1 = bell,
-// 0.5 = flat-topped pillow). Few, large and irregular: sizes 0.3 to 1 m.
+// 0.5 = flat-topped pillow). Sizes 0.15 to 1 m.
+// kind 1 is a wind-packed lump instead: a lumpy top that runs level along the
+// long axis (bowed by `bow` metres toward its short side at the ends), a crisp
+// edge and a steep face on the short side, and a ramp on the other.
 const FORMS = (() => {
   const rng = makeRng(9051);
   const L = [];
-  const add = (u, z, a, b, c, yawDeg, h, top = 0.8, warp = 0.1) => {
+  const add = (u, z, a, b, c, yawDeg, h, top = 0.8, warp = 0.1, kind = 0, bow = 0) => {
     const yaw = yawDeg * DEG;
-    L.push({ x: trackX(z) + u, z, ia: 1 / a, ib: 1 / b, ic: 1 / c, sn: Math.sin(yaw), cs: Math.cos(yaw), h, top, warp, seed: 1.7 + L.length * 3.31, r: Math.max(a, b, c) + warp + 0.05 });
+    L.push({ x: trackX(z) + u, z, ia: 1 / a, ib: 1 / b, ic: 1 / c, sn: Math.sin(yaw), cs: Math.cos(yaw), h, top, warp, kind, bow: b < c ? -bow : bow, seed: 1.7 + L.length * 3.31, r: Math.max(a, b, c) + warp + 0.05 + Math.abs(bow) });
   };
   // Start, right of the trench: the pillow the axe stands in, the scoop below
   // it, and low dunes on the bench.
@@ -166,27 +178,34 @@ const FORMS = (() => {
   // comes out of the buttress shadow into the sun.
   add(-0.74, -5.9, 0.62, 0.38, 0.4, 24, 0.2, 0.7, 0.12);
   add(0.9, -5.7, 0.7, 0.45, 0.5, -20, 0.06, 1.0);
-  // Two landmarks just past the top of the step.
-  add(0.98, -8.05, 0.72, 0.42, 0.66, 14, 0.28, 0.7, 0.12);
-  add(-0.86, -7.5, 0.6, 0.5, 0.34, -12, 0.24, 0.8, 0.12);
-  // The crest: drifts on the banks either side of the trodden line, turned a
-  // little away from it. The side facing the line is the steep one. On the
-  // left they are fewer, larger and smoother.
-  for (const side of [-1, 1]) {
-    let z = side < 0 ? -6.9 : -6.6;
-    while (z > -35.5) {
-      const big = rng() < (side < 0 ? 0.6 : 0.35);
-      const a = big ? rng.range(0.45, 0.75) : rng.range(0.2, 0.4);
-      const inner = big ? rng.range(0.24, 0.36) : rng.range(0.14, 0.26);
-      const outer = (big ? rng.range(0.4, 0.62) : rng.range(0.2, 0.4)) * (side < 0 ? 0.8 : 1);
-      const yaw = side * rng.range(0, 50);
-      const u = side * ((side < 0 ? 0.6 : 0.62) + (big ? 0.08 : 0) + rng.range(-0.12, 0.25));
-      const h = (big ? rng.range(0.16, 0.3) : rng.range(0.07, 0.16)) * (side < 0 ? 1 : 0.8);
-      add(u, z, a, side > 0 ? inner : outer, side > 0 ? outer : inner, yaw, h, rng.range(0.45, 0.95), rng.range(0.06, 0.14));
-      // Now and then a second, lower form outside the first.
-      if (rng() < 0.45) add(u + side * rng.range(0.4, 0.7), z + rng.range(-0.35, 0.35), rng.range(0.25, 0.5), rng.range(0.18, 0.32), rng.range(0.18, 0.32), side * rng.range(20, 70), rng.range(0.06, 0.14) * (side < 0 ? 0.6 : 1), rng.range(0.5, 0.9), 0.1);
-      z -= a * rng.range(0.95, 1.5) + (rng() < (side < 0 ? 0.25 : 0.5) ? rng.range(0.25, 0.7) * (side < 0 ? 1 : 1.6) : rng.range(0.0, 0.2));
-    }
+  // Past the top of the step the crest is narrow. The trodden strip is a
+  // metre wide, broken plates and lumps (see crestStrip). Along its right edge,
+  // before the smooth shoulder, lumps of wind-packed snow stand in a broken
+  // row, their steep faces toward the strip: together high enough that their
+  // shadows lie right across it, with gaps where the low sun comes through.
+  add(0.84, -8.0, 0.55, 0.2, 0.6, 8, 0.34, 1, 0.07, 1, 0.08);
+  for (let z = -6.95; z > -35.5; ) {
+    const a = rng.range(0.2, 0.5);
+    const h = rng() < 0.6 ? rng.range(0.24, 0.36) : rng.range(0.1, 0.19);
+    const lee = rng.range(0.14, 0.22);
+    const u = 0.5 + lee + rng.range(0, 0.2);
+    if (Math.abs(z + 8.0) > 0.9) add(u, z, a, lee, rng.range(0.3, 0.62), rng.range(-24, 16), h, 1, rng.range(0.03, 0.07), 1, rng.range(0, 0.07));
+    else { rng(); rng(); rng(); rng(); }
+    // Behind the first rank, out on the shelf, only low swells: the shoulder is wind-polished.
+    if (rng() < 0.5) add(u + rng.range(0.4, 0.8), z + rng.range(-0.3, 0.3), rng.range(0.3, 0.6), rng.range(0.2, 0.3), rng.range(0.3, 0.5), rng.range(-40, 35), rng.range(0.03, 0.08), 0.9, 0.1);
+    else { rng(); rng(); rng(); rng(); rng(); rng(); rng(); }
+    z -= a * rng.range(1.3, 1.75) + (rng() < 0.24 ? rng.range(0.3, 0.7) : 0);
+  }
+  // On the left the strip ends in rounded lumps and here and there a pillow;
+  // beyond them the flank drops away into shade.
+  add(-0.66, -7.55, 0.52, 0.36, 0.2, -12, 0.24, 0.75, 0.1);
+  for (let z = -6.85; z > -35.5; ) {
+    const pillow = rng() < 0.22;
+    const a = pillow ? rng.range(0.36, 0.56) : rng.range(0.16, 0.34);
+    if (Math.abs(z + 7.55) < 0.75) { z -= a * 1.6; continue; }
+    if (pillow) add(-rng.range(0.58, 0.7), z, a, rng.range(0.3, 0.42), rng.range(0.18, 0.26), rng.range(-25, 25), rng.range(0.16, 0.26), rng.range(0.6, 0.85), 0.1);
+    else add(-rng.range(0.46, 0.62), z, a, rng.range(0.14, 0.22), rng.range(0.12, 0.18), rng.range(-35, 35), rng.range(0.08, 0.17), rng.range(0.55, 0.9), 0.06, rng() < 0.3 ? 1 : 0, rng.range(0, 0.05));
+    z -= a * rng.range(1.3, 2.0) + (rng() < 0.2 ? rng.range(0.15, 0.5) : 0);
   }
   // Buckets of 1 m along the route.
   const z1 = 4, n = 46, B = [];
@@ -209,10 +228,24 @@ function formsAt(x, z) {
     dz += f.warp * noise2(x * 1.9 - f.seed + 5.3, z * 1.9 + 2.1);
     const p = (dx * f.sn - dz * f.cs) * f.ia;
     const q = dx * f.cs + dz * f.sn;
-    const qq = q * (q < 0 ? f.ib : f.ic);
-    const t = 1 - p * p - qq * qq;
-    if (t <= 0) continue;
-    const v = f.h * sstep(0, f.top, t) * (1 + 0.22 * noise2(x * 2.6 + f.seed, z * 2.6));
+    let v;
+    if (f.kind === 1) {
+      const ap = p < 0 ? -p : p;
+      if (ap >= 1) continue;
+      const qc = q - f.bow * p * p;
+      const lee = qc < 0 ? f.ib > f.ic : f.ic > f.ib;
+      const s = qc < 0 ? -qc * f.ib : qc * f.ic;
+      if (s >= 1) continue;
+      // Steep side: level to the edge, then down in a hand's width. Other side: a ramp.
+      const side = lee ? (s < 0.3 ? 1 : 1 - sstep(0.3, 1, s)) : 1 - sstep(0, 1, s);
+      const ends = ap < 0.4 ? 1 : 1 - sstep(0.4, 1, ap);
+      v = f.h * side * ends * (1 + 0.2 * noise2(x * 2.6 + f.seed, z * 2.6) + 0.13 * noise2(x * 6.7 - f.seed, z * 6.7));
+    } else {
+      const qq = q * (q < 0 ? f.ib : f.ic);
+      const t = 1 - p * p - qq * qq;
+      if (t <= 0) continue;
+      v = f.h * sstep(0, f.top, t) * (1 + 0.22 * noise2(x * 2.6 + f.seed, z * 2.6));
+    }
     if (v > 0) { const v2 = v * v; pos += v2 * v2; } else neg += v;
   }
   return Math.sqrt(Math.sqrt(pos)) + neg;
@@ -232,6 +265,30 @@ function creases(x, z, side) {
 // Half-width of the clear trodden line. It wanders, so the line never reads as a slot.
 const clearW = (z, side) => 0.17 + 0.07 * noise2(z * 0.83 + side * 11.7, 5.3) + 0.04 * noise2(z * 2.3 - side * 3.1, 8.9);
 
+// Low ground between the forms on the crest past the step. Left: a narrow
+// bank that ends where the flank breaks over, 0.6 to 0.8 m from the line.
+// Right: a shelf of wind-packed snow that runs out into the shoulder, cut by
+// fins where the wind has scoured it.
+function crestBanks(x, z, au, side, lo) {
+  if (side < 0) {
+    const edge = 0.62 + 0.5 * lo + 0.08 * noise2(z * 1.3, 6.6);
+    const outer = sstep(edge + 0.16, edge - 0.14, au);
+    return outer > 0 ? outer * Math.max(0.015, 0.075 + 0.07 * noise2(z * 1.7 - 5.2, 1.3) + 0.035 * noise2(x * 4.1, z * 4.1 + 2.7)) : 0;
+  }
+  const outer = sstep(1.7 + lo, 0.8 + 0.4 * lo, au);
+  if (outer <= 0) return 0;
+  const shelf = Math.max(0.02, 0.085 + 0.07 * noise2(z * 1.1 + 3.1, 9.7) + 0.03 * noise2(x * 3.3 + 1.9, z * 3.3));
+  const patch = 0.35 + 0.65 * sstep(-0.3, 0.25, noise2(x * 0.5 + 17.3, z * 0.42 + side * 3.3));
+  return outer * (shelf + 0.05 * patch * creases(x, z, side));
+}
+
+// The trodden strip on the crest, either side of the line itself: wind crust
+// broken into plates a foot or two across, tilted and stepped, with open joints.
+function crestStrip(x, z, au) {
+  const k = sstep(0.95, 0.6, au);
+  return k > 0 ? k * (0.06 * plates(x, z, 0.36, 11) + 0.026 * plates(x + 3.1, z - 7.7, 0.17, 13)) : 0;
+}
+
 // Everything the wind has built on top of the cross-section.
 function snowForms(x, z, ut) {
   const au = Math.abs(ut);
@@ -247,21 +304,24 @@ function snowForms(x, z, ut) {
   // which run out into the smooth right shoulder and stop at the left lip.
   const wc = sstep(-5.5, -6.7, z) * sstep(-37, -31, z);
   if (wc > 0) {
-    const lo = lipOut(z, side);
-    const outer = side < 0 ? sstep(1.45 + lo, 0.85 + 0.6 * lo, au) : sstep(1.75 + lo, 0.9 + 0.5 * lo, au);
-    if (outer > 0) {
-      // The left bank is nearly continuous. The right one comes and goes, so
-      // the low sun reaches the trodden line through the gaps.
-      // Past the first few metres the left one too rises and drops away again.
-      const g = side < 0 ? sstep(-7.3, -8.4, z) : 1;
-      const bank = Math.max(0.02 * (1 - g), (side < 0 ? 0.17 - 0.06 * g : 0.035) + (side < 0 ? 0.1 + 0.3 * g : 0.13) * noise2(z * 0.8 + side * 13.1, 2.2) + (0.05 + 0.05 * g) * noise2(z * 2.1, side * 7.7));
-      const patch = 0.45 + 0.55 * sstep(-0.3, 0.25, noise2(x * 0.5 + 17.3, z * 0.42 + side * 3.3));
-      h = (h + wc * outer * bank) * (1 + 0.25 * creases(x, z, side)) + 0.1 * wc * outer * patch * creases(x, z, side);
+    const lo = lipOut(z, side), n = crestNew(z);
+    let was = h, now = h;
+    if (n < 1) {
+      // Up to the top of the step.
+      const outer = side < 0 ? sstep(1.45 + lo, 0.85 + 0.6 * lo, au) : sstep(1.75 + lo, 0.9 + 0.5 * lo, au);
+      if (outer > 0) {
+        const g = side < 0 ? sstep(-7.3, -8.4, z) : 1;
+        const bank = Math.max(0.02 * (1 - g), (side < 0 ? 0.17 - 0.06 * g : 0.035) + (side < 0 ? 0.1 + 0.3 * g : 0.13) * noise2(z * 0.8 + side * 13.1, 2.2) + (0.05 + 0.05 * g) * noise2(z * 2.1, side * 7.7));
+        const patch = 0.45 + 0.55 * sstep(-0.3, 0.25, noise2(x * 0.5 + 17.3, z * 0.42 + side * 3.3));
+        was = (h + wc * outer * bank) * (1 + 0.25 * creases(x, z, side)) + 0.1 * wc * outer * patch * creases(x, z, side);
+      }
     }
+    if (n > 0) now = h + wc * (crestBanks(x, z, au, side, lo) + crestStrip(x, z, au));
+    h = lerp(was, now, n);
   }
   // Broken slab along the left edge of the trench at the start.
   const ws = sstep(-2.6, -1.6, z) * sstep(2.6, 1.4, z);
-  if (ws > 0 && side < 0 && au < 1.7) h += ws * sstep(1.7, 1.0, au) * (0.05 * plates(x, z, 0.52, 3) + 0.02 * plates(x - 2.2, z + 9.4, 0.23, 5));
+  if (ws > 0 && side < 0 && au < 1.7) h += ws * sstep(1.7, 1.0, au) * (0.08 * plates(x, z, 0.52, 3) + 0.03 * plates(x - 2.2, z + 9.4, 0.23, 5));
   return open * rest * h;
 }
 

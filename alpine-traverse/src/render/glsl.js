@@ -66,7 +66,9 @@ vec3 encode(vec3 c, vec2 fc) {
   return c + (hash12(fc + uCam.y * 61.) - .5) / 255.;
 }
 vec3 finish(vec3 c) {
-  c *= uExposure;
+  // One non-finite texel would be spread into a wide blob by the post pass's mips and glow.
+  if (any(isnan(c)) || any(isinf(c))) c = vec3(0.);
+  c = max(c, 0.) * uExposure;
   if (uCam.x < .5) return c;
   c = c * lensFalloff(gl_FragCoord.xy) + uTone.y * vec3(.24, .26, .30);
   return encode(toneCurve(c), gl_FragCoord.xy);
@@ -333,7 +335,7 @@ vec3 shade(Surf s, vec3 V, float sh) {
   // Snow scatters light forward and sideways: soften the cosine falloff.
   float dif = mix(lam, mix(lam, sqrt(lam), s.soft), s.snow);
   vec3 sun = uSunCol * dif * sh;
-  vec3 amb = (uSkyAmb * (.5 + .5 * s.N.y) + uBounce * mix(.18, 1., sh) * (.07 + .93 * pow(1. - max(s.N.y, 0.), 1.5))) * s.ao;
+  vec3 amb = (uSkyAmb * (.5 + .5 * s.N.y) + uBounce * mix(.18, 1., sh) * (.07 + .93 * pow(clamp(1. - s.N.y, 0., 1.), 1.5))) * s.ao;
   // The sky is not uniform: the half away from the sun is brighter and bluer,
   // which is what models relief inside shadow.
   vec3 fillDir = normalize(vec3(-uSunDir.x, .55, -uSunDir.z));
@@ -343,7 +345,7 @@ vec3 shade(Surf s, vec3 V, float sh) {
   vec3 col = s.alb * (sun + amb);
   vec3 H = normalize(V + uSunDir);
   float ndh = max(dot(s.N, H), 0.), vdh = max(dot(V, H), 0.);
-  float fres = .03 + .97 * pow(1. - vdh, 5.);
+  float fres = .03 + .97 * pow(clamp(1. - vdh, 0., 1.), 5.);
   float pw = mix(14., 420., s.gloss * s.gloss);
   col += uSunCol * sh * lam * fres * pow(ndh, pw) * (pw + 8.) * .02;
   col += uSunCol * sh * s.spark * 1.6;
