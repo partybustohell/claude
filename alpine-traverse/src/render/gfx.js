@@ -31,28 +31,85 @@ void main() {
 }
 `;
 
+// Sun shadows. Three depth maps share one fixed light frame:
+//   c0    a tight box around the climber (about 2 mm texels), redrawn every frame;
+//   near  the surrounding 18 m (under 1 cm texels), redrawn every frame;
+//   far   the whole near region, drawn once.
+// The two moving boxes are off-centre windows of one light camera that never
+// moves or turns, snapped to whole texels: a world point always lands on the
+// same texel with the same depth, so edges do not crawl as the player walks.
+const SH = {
+  plane: 60, zNear: 5, zFar: 125, // light camera plane (metres toward the sun from the origin) and its depth range
+  near: { hw: 9, hh: 6, dy: 0 }, // half extents in the light frame, metres
+  c0: { hw: 2.4, hh: 1.6, dy: 0.4 }, // dy: centred above the feet, so the box holds the ground around them and the head
+  sunRadius: 0.00465, // tan of the sun's angular radius: penumbra radius per metre behind the caster
+  maxPenumbra: 0.035, // widest filter radius, metres (casters about 7.5 m away)
+  bias: 0.0003, // metres along the light. Terrain is drawn by its faces turned away from the sun, so lit ground needs none
+};
+// Appended to every caster's fragment shader: the depth also goes to the
+// colour target in two bytes, which the shading reads to find how far the
+// casters around a point are.
+const SH_PACK = /* glsl */ `
+void main() {
+  shCasterMain();
+  highp float z = gl_FragCoord.z * 255.;
+  gl_FragColor = vec4(floor(z) / 255., fract(z), 0., 1.);
+}
+`;
+
 class Shadows {
   constructor(shared, size) {
     this.shared = shared;
     this.size = size;
-    const mk = () => {
-      const rt = new THREE.WebGLRenderTarget(size, size, { depthBuffer: true, stencilBuffer: false, generateMipmaps: false });
-      rt.depthTexture = new THREE.DepthTexture(size, size, THREE.UnsignedIntType);
+    this.farSize = Math.min(size * 2, 4096);
+    const mk = (n, format) => {
+      const rt = new THREE.WebGLRenderTarget(n, n, {
+        depthBuffer: true, stencilBuffer: false, generateMipmaps: false,
+        format, type: THREE.UnsignedByteType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+      });
+      rt.depthTexture = new THREE.DepthTexture(n, n, THREE.UnsignedIntType);
       rt.depthTexture.compareFunction = THREE.LessEqualCompare;
       rt.depthTexture.minFilter = rt.depthTexture.magFilter = THREE.LinearFilter;
       return rt;
     };
-    this.near = mk();
-    this.far = mk();
-    this.camNear = new THREE.OrthographicCamera(-7, 7, 5.5, -5.5, 1, 90);
+    this.c0 = mk(size, THREE.RedFormat);
+    this.near = mk(size, THREE.RGFormat); // colour = packed depth for the caster search
+    this.near.texture.minFilter = this.near.texture.magFilter = THREE.LinearFilter; // the two bytes decode linearly
+    this.far = mk(this.farSize, THREE.RedFormat);
+    this.sun = new THREE.Vector3(SUN[0], SUN[1], SUN[2]).normalize();
+    const dyn = () => {
+      const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, SH.zNear, SH.zFar);
+      cam.position.copy(this.sun).multiplyScalar(SH.plane);
+      cam.up.set(0, 1, 0);
+      cam.lookAt(0, 0, 0);
+      cam.updateMatrixWorld(true);
+      cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+      return cam;
+    };
+    this.camNear = dyn();
+    this.cam0 = dyn();
+    this.right = new THREE.Vector3().setFromMatrixColumn(this.camNear.matrixWorld, 0);
+    this.up = new THREE.Vector3().setFromMatrixColumn(this.camNear.matrixWorld, 1);
     this.camFar = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 300);
-    this.sun = new THREE.Vector3(SUN[0], SUN[1], SUN[2]);
-    this.pv = new THREE.Matrix4();
+    const depth = SH.zFar - SH.zNear;
+    this.biasNear = SH.bias / depth;
+    const U = (v) => ({ value: v });
     shared.uShNear.value = this.near.depthTexture;
     shared.uShFar.value = this.far.depthTexture;
+    shared.uShC0 = U(this.c0.depthTexture);
+    shared.uShRaw = U(this.near.texture);
+    shared.uShC0R = U(new THREE.Vector4(1, 1, 0, 0));
+    shared.uShGeo = U(new THREE.Vector4(0.5 / SH.c0.hw, 0.5 / SH.c0.hh, 0.5 / SH.near.hw, 0.5 / SH.near.hh));
+    shared.uShPen = U(new THREE.Vector4(depth, SH.sunRadius, SH.maxPenumbra, SH.maxPenumbra));
+    shared.uShOfs = U(new THREE.Vector3(this._lift((2 * SH.c0.hw) / size), this._lift((2 * SH.near.hw) / size), 0));
     this.farDone = false;
     this.fitFar();
+    this.fitNear(0, 0, 0);
   }
+
+  // Receivers call with a point 4 mm off the surface; a map whose filter is
+  // wider than that needs the rest of a texel (metres) added.
+  _lift(texel) { return Math.max(0, 1.15 * texel - 0.004); }
 
   fitFar() {
     // Tight light-space box around the baked near region.
@@ -70,47 +127,65 @@ class Shadows {
     cam.near = -b.max.z - 2; cam.far = -b.min.z + 2;
     cam.updateProjectionMatrix();
     this.shared.uShFarM.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    this.shared.uShInfo.value.y = 1 / this.size;
+    this.shared.uShInfo.value.y = 1 / this.farSize;
+    this.shared.uShOfs.value.z = this._lift(Math.max(cam.right - cam.left, cam.top - cam.bottom) / this.farSize);
     this.biasFar = 0.03 / (cam.far - cam.near);
   }
 
+  // Centre both moving boxes on a point at the climber's feet.
   fitNear(x, y, z) {
-    const cam = this.camNear;
-    const c = new THREE.Vector3(x, y, z);
-    cam.position.copy(c).addScaledVector(this.sun, 45);
-    cam.up.set(0, 1, 0);
-    cam.lookAt(c);
-    cam.updateMatrixWorld(true);
-    // Snap to shadow texels so the map does not shimmer as the player moves.
-    const inv = new THREE.Matrix4().copy(cam.matrixWorld).invert();
-    const o = new THREE.Vector3(0, 0, 0).applyMatrix4(inv);
-    const tx = (cam.right - cam.left) / this.size, ty = (cam.top - cam.bottom) / this.size;
-    const dx = o.x - Math.round(o.x / tx) * tx, dy = o.y - Math.round(o.y / ty) * ty;
-    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
-    cam.position.addScaledVector(right, dx).addScaledVector(up, dy);
-    cam.updateMatrixWorld(true);
-    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
-    this.shared.uShNearM.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const lx = x * this.right.x + y * this.right.y + z * this.right.z;
+    const ly = x * this.up.x + y * this.up.y + z * this.up.z;
+    const fit = (cam, box) => {
+      // Whole texels only, so the map does not shimmer as the player moves.
+      const tx = (2 * box.hw) / this.size, ty = (2 * box.hh) / this.size;
+      const cx = Math.round(lx / tx) * tx, cy = Math.round((ly + box.dy) / ty) * ty;
+      cam.left = cx - box.hw; cam.right = cx + box.hw; cam.bottom = cy - box.hh; cam.top = cy + box.hh;
+      cam.updateProjectionMatrix();
+    };
+    fit(this.camNear, SH.near);
+    fit(this.cam0, SH.c0);
+    const n = this.camNear, c = this.cam0;
+    this.shared.uShNearM.value.multiplyMatrices(n.projectionMatrix, n.matrixWorldInverse);
+    this.shared.uShC0R.value.set(SH.near.hw / SH.c0.hw, SH.near.hh / SH.c0.hh, (n.left - c.left) / (2 * SH.c0.hw), (n.bottom - c.bottom) / (2 * SH.c0.hh));
     this.shared.uShInfo.value.x = 1 / this.size;
-    this.biasNear = 0.004 / (cam.far - cam.near);
   }
 
-  // Render every caster of the scene with its depth material.
+  // Render every caster of the scene with its depth material. Asking for the
+  // near map draws both moving boxes.
   render(renderer, scene, cam, target) {
     const swapped = [];
     scene.traverse((o) => {
       if (!o.isMesh && !o.isInstancedMesh) return;
       const dm = o.userData.depthMaterial;
-      if (dm && (o.visible || o.userData.shadowOnly)) { swapped.push([o, o.material, o.visible]); o.material = dm; o.visible = true; }
+      if (dm && (o.visible || o.userData.shadowOnly)) { swapped.push([o, o.material, o.visible]); o.material = this._caster(dm); o.visible = true; }
       else { swapped.push([o, o.material, o.visible]); o.visible = false; }
     });
-    const prevBg = scene.background;
-    renderer.setRenderTarget(target);
-    renderer.clear();
-    renderer.render(scene, cam);
+    const prevBg = scene.background, prevAlpha = renderer.getClearAlpha();
+    const prevCol = renderer.getClearColor(new THREE.Color());
+    renderer.setClearColor(0xffffff, 1); // packed depth of "nothing here" = the far plane
+    for (const [c, t] of target === this.near ? [[this.cam0, this.c0], [cam, target]] : [[cam, target]]) {
+      renderer.setRenderTarget(t);
+      renderer.clear();
+      renderer.render(scene, c);
+    }
     renderer.setRenderTarget(null);
+    renderer.setClearColor(prevCol, prevAlpha);
     for (const [o, m, vis] of swapped) { o.material = m; o.visible = vis; }
     scene.background = prevBg;
+  }
+
+  // Depth materials come from the modules that own the meshes; here each one
+  // gets the packed-depth output added, once.
+  _caster(dm) {
+    if (dm.userData.shCaster) return dm;
+    dm.userData.shCaster = true;
+    const re = /void\s+main\s*\(\s*(?:void)?\s*\)/;
+    if (dm.isShaderMaterial && re.test(dm.fragmentShader)) {
+      dm.fragmentShader = dm.fragmentShader.replace(re, 'void shCasterMain()') + SH_PACK;
+      dm.needsUpdate = true;
+    }
+    return dm;
   }
 }
 
