@@ -452,24 +452,55 @@ function bedPlanes(x, z, out) {
 
 // ---- The buttress beside the first part of the route.
 //
-// In plan it is a long block between two faces that run along the sun's
-// ground direction (front: toward -z, back: toward +z), closed by the face
-// toward the track (x = faceXL(z), drawing away from the track toward the
-// start) and a far face at x = xr. The sun's rays skim the front and the back,
-// so the shadow of the front crosses the track as one clean line (the film's
-// shadow boundary) and nothing of the rock can shade the start.
+// A low wall of bedded rock on the right of the bank, about a man's height
+// above the snow where the bank is steepest and no higher than plane BT.kTop
+// of the bedding anywhere. In plan it lies between two lines that run along
+// the sun's ground direction (front: toward -z, back: toward +z), closed by
+// the face toward the track (x = faceXL(z): a pace from the track beside the
+// bank, standing back twice as far toward the start) and a far face at x = xr.
+//
+// Three surfaces bound it from above:
+//  - the top: the bedding plane kTop;
+//  - the front cap: the rock is worn down to a slope that rises from the snow
+//    at the front line. Its shadow is the edge of the shade across the track
+//    at the top of the bank;
+//  - the back roof: toward the start the beds break off in steps under a
+//    plane that holds the sun's direction, so the shade of the whole rock ends
+//    on the ground along the line where that plane meets the snow. That line
+//    leaves the right wall of the trench two paces from the start and crosses
+//    the bank on the left of the track: the start and the drift on the left
+//    lie in the sun, the track up the bank and the bank itself in shade.
 //
 // Every bed is a core set back behind its faces and, in front of the core, a
 // skin of blocks of very different lengths. A block has its own setback (some
 // are missing, a few stand proud), its own bulge, and edges rounded by its
 // own radius; the top of the buttress at a point is the top of the highest
 // bed that reaches it.
-// zf, zb: where its front and back planes, which run along the sun's rays, pass
-// x0. The top falls to the front end from capY at zf, capM metres per metre.
-export const BUTTRESS = { x0: 0.85, xl: 0.90, xr: 8.85, zf: -6.33, zb: -1.42, top: 7.4, capY: 1.70, capM: 1.2 };
+// zf, zb: where its front and back lines pass x0. The front cap rises from capY
+// at zf, capM metres per metre. The roof passes through (roofX, roofY, roofZ)
+// and rises roofM metres per metre square to the sun's ground direction.
+export const BUTTRESS = { x0: 0.85, xl: 0.90, xr: 8.85, zf: -6.33, zb: -1.0, kTop: 12, capY: 1.70, capM: 1.2, roofX: 0.9, roofY: 0.27, roofZ: -2.0, roofM: 1.5 };
 const BT = BUTTRESS;
 const SUN_SH = SUN[2] / SUN[0], SUN_CS = 1 / Math.hypot(1, SUN_SH); // slope dz/dx of the sun's ground direction
-const faceXL = (z) => { const r = sstep(-3.7, -1.4, z); return BT.xl + 0.45 * r * r; };
+// The sun's ground direction (unit), and how much a ray climbs per metre along it.
+const SUN_HL = Math.hypot(SUN[0], SUN[2]), SUN_UX = SUN[0] / SUN_HL, SUN_UZ = SUN[2] / SUN_HL, SUN_RISE = SUN[1] / SUN_HL;
+// The face toward the track, in plan, is a V with its point a pace from the
+// track at the foot of the bank (xa, za). Toward the start the wall swings
+// away, leaving a bench of snow twice as wide; up the bank it runs away at
+// 43 degrees, so from the track one looks past its point at the far range.
+// Between the wall and the track the bank's snow fills the angle. At the top
+// of the bank the lowest beds run on under it as a ledge that barely clears
+// the snow, its edge at xr.
+const FACE = { xa: 0.97, za: -4.4, zj: -4.35, back: 2.35, v: 0.93, xr: 0.78, kLow: 10 };
+const faceXL = (z) => (z < FACE.za ? FACE.xa + FACE.v * (FACE.za - z) : FACE.xa + (FACE.back - FACE.xa) * sstep(-4.3, -2.8, z));
+const faceLow = (z) => { const v = faceXL(z); return z < -5.1 ? FACE.xr + (v - FACE.xr) * sstep(-5.4, -5.1, z) : v; };
+// Where the sun's ray through (x0, sz) on the ground meets the wall up the bank.
+const faceOnRay = (sz) => { const x = (FACE.xa + FACE.v * (FACE.za - sz + SUN_SH * BT.x0)) / (1 + FACE.v * SUN_SH); return x < FACE.xa ? FACE.xa : x > 2.4 ? 2.4 : x; };
+// Height of the back roof, and its slope in plan.
+const roofAt = (x, z) => { const dx = x - BT.roofX, dz = z - BT.roofZ; return BT.roofY + SUN_RISE * (dx * SUN_UX + dz * SUN_UZ) + BT.roofM * (dx * SUN_UZ - dz * SUN_UX); };
+const ROOF_G = Math.hypot(SUN_RISE, BT.roofM);
+// Unit vector along the roof's contours (the edges of its steps), in plan.
+const ROOF_EX = (BT.roofM * SUN_UX - SUN_RISE * SUN_UZ) / ROOF_G, ROOF_EZ = (SUN_RISE * SUN_UX + BT.roofM * SUN_UZ) / ROOF_G;
 
 const NB = BED.n - 1; // beds
 const RAMP = 0.06; // least width of a face on the lattice
@@ -478,6 +509,7 @@ const CORE_R = 0.10; // rounding of the core's edges
 // of the bed, depth of its skin of blocks, typical length of a block.
 const SET = new Float64Array(4 * NB), SKIN = new Float64Array(4 * NB), BLEN = new Float64Array(4 * NB);
 const DEEP = new Float64Array(NB); // beyond this depth behind every face a bed is solid
+const RUN0 = new Float64Array(NB + 1); // how far the face toward the track has drawn back at each plane
 (() => {
   const rng = makeRng(5519);
   for (let f = 0; f < 4; f++) {
@@ -493,11 +525,14 @@ const DEEP = new Float64Array(NB); // beyond this depth behind every face a bed 
         // The front and the back stay close to their planes as far up as the
         // shadow on the bank and at the start depends on them.
         if ((f === 1 || f === 2) && yk < 3.4) d *= 0.3;
+        // The face toward the track is a wall: it draws back half as much.
+        if (f === 0) d *= 0.5;
         // Above that the rock draws in to a broken crest.
         if (yk > 4.4) d += 0.4 * t;
         if (yk > 5.9) d += 0.55 * t;
       }
       s = Math.max(0, s + d);
+      if (f === 0) RUN0[k + 1] = s;
       // Its own setback on top of that: beds stand out and draw back in turn.
       SET[f * NB + k] = Math.max(0, s + (yk > 0.2 ? rng.range(-0.06, 0.1) * (f === 1 || f === 2 ? 0.3 : 1) : 0));
       SKIN[f * NB + k] = rng.range(0.08, 0.3) + (yk > 4.4 ? 0.25 : 0);
@@ -506,6 +541,15 @@ const DEEP = new Float64Array(NB); // beyond this depth behind every face a bed 
     }
   }
 })();
+// The face toward the track stands on its line where it leaves the snow,
+// whatever the height of the snow there (a pace above the start at the top of
+// the bank): this is how far the face has drawn back at bedding height yb.
+function setAt(yb) {
+  const c = BED.c;
+  if (yb <= c[0]) return 0;
+  for (let k = 0; k < NB; k++) if (yb < c[k + 1]) return RUN0[k] + (RUN0[k + 1] - RUN0[k]) * (yb - c[k]) / (c[k + 1] - c[k]);
+  return RUN0[NB];
+}
 const jointAt = (n, k, f) => n + 0.36 * Math.sin(2.4 * n + 1.7 * k + 0.9 * f);
 function jointCell(g, k, f) {
   let n = Math.floor(g);
@@ -585,39 +629,67 @@ function bedCover(k) {
 // NONE; sets _lodged, and _edge where no rock stands.
 function buttressTop(x, z, h) {
   _lodged = 0; _edge = NONE; _hull = false;
-  if (x < BT.xl - 0.2 || x > BT.xr + 0.16) return NONE;
-  const d0 = x - faceXL(z);
-  if (d0 < -0.16) return NONE;
+  if (x < FACE.xr - 0.2 || x > BT.xr + 0.16) return NONE;
   const sz = z - SUN_SH * (x - BT.x0);
   const d1 = (sz - BT.zf) * SUN_CS, d2 = (BT.zb - sz) * SUN_CS;
   if (d1 < -0.16 || d2 < -0.16) return NONE;
-  _hull = true;
-  _d[0] = d0; _d[1] = d1; _d[2] = d2; _d[3] = BT.xr - x;
-  _c[0] = _c[3] = z; _c[1] = _c[2] = (x + SUN_SH * z) * SUN_CS;
+  // The back roof, uneven by a hand or two.
+  const roof = roofAt(x, z) + 0.36 * (noise2(x * 0.62 + 3.1, z * 0.62 - 6.2) - 0.5) + 0.12 * (noise2(x * 2.1 - 1.3, z * 2.1 + 4.4) - 0.5);
+  if (roof <= h + 0.02) return NONE;
   const dip = bedDip(x, z), hb = h + dip;
+  const set = setAt(hb), dHi = x - faceXL(z) + set, dLo = z < -5.1 ? x - faceLow(z) + set : dHi;
+  if (dLo < -0.16) return NONE;
+  _hull = true;
+  _d[0] = dLo; _d[1] = d1; _d[2] = d2; _d[3] = BT.xr - x;
+  _c[0] = _c[3] = z; _c[1] = _c[2] = (x + SUN_SH * z) * SUN_CS;
   // The rounded top of the front end: the rock is worn down to a slope that
-  // rises from the snow at the front plane. Its shadow is the edge of the
-  // shade across the track, square to it and not along the sun's rays.
+  // rises from the front plane, level along the sun's rays. Its shadow is the
+  // edge of the shade across the track, square to it and not along the rays.
+  // capY and capM give the height a ray must be stopped at where it passes
+  // x = xl; the wall stands further back, so the slope lies higher by what
+  // the ray climbs on the way.
   const u = sz - BT.zf;
-  const cap = u > 5 ? 1e9 : BT.capY + BT.capM * u + 0.16 * (noise2(x * 1.1 + 5.3, z * 1.1 - 2.7) - 0.5) + 0.06 * (noise2(x * 3.7, z * 3.7 + 9.1) - 0.5) + dip;
+  const cap = u > 5 ? 1e9 : BT.capY + BT.capM * u + (SUN_RISE / SUN_UX) * (faceOnRay(sz) - BT.xl) + 0.16 * (noise2(x * 1.1 + 5.3, z * 1.1 - 2.7) - 0.5) + 0.06 * (noise2(x * 3.7, z * 3.7 + 9.1) - 0.5) + dip;
   if (cap <= hb + 0.02) return NONE;
+  const roofB = roof + dip, ce = x * ROOF_EX + z * ROOF_EZ;
   bedPlanes(x, z, _Y);
   let riser = 9, edge = NONE;
-  for (let k = NB - 1; k >= 0; k--) {
+  for (let k = BT.kTop - 1; k >= 0; k--) {
     const y1 = _Y[k + 1];
     if (y1 <= hb + 0.02) break;
     const y0 = _Y[k], T = y1 - y0;
     if (T < 0.012 || y0 >= cap) continue; // pinched out here, or worn away
+    _d[0] = k < FACE.kLow ? dLo : dHi;
     let m = 1e9;
     for (let f = 0; f < 4; f++) { const v = _d[f] - SET[f * NB + k]; if (v < m) m = v; }
     if (m < -0.14) { riser = -m; if (m > edge) edge = m; continue; }
-    const cov = m > DEEP[k] ? 1 : bedCover(k);
+    // Under the roof the bed breaks off in steps a foot or so high: each
+    // riser stands back from the roof by its block, with its own rounding.
+    let step = 1;
+    if (roofB < y1 + 0.9) {
+      const ns = T > 0.42 ? Math.ceil(T / 0.34) : 1, W = BLEN[2 * NB + k];
+      let e = 0;
+      step = 0;
+      for (let j = ns; j >= 1; j--) {
+        const n = jointCell(ce / W + 0.37 * j, k + 3 * j, 4);
+        const ra = hash2(n * 7 + 535 + j * 71, k * 13 + 5), rb = hash2(n * 11 + 229, k * 29 + 2 + j * 37);
+        const back = ra < 0.5 ? 0.02 * rb : ra < 0.88 ? 0.03 + 0.12 * rb : 0.2 + 0.25 * rb;
+        const wr = Math.max(RAMP, Math.min(0.16, (T / ns) * (0.14 + 0.2 * rb)));
+        e = (roofB - (y0 + (T * j) / ns)) / ROOF_G - back; // how far inside the edge of this step
+        if (e <= -wr) continue;
+        step = (j - 1 + (e < 0 ? edgeProfile(1 + e / wr, RAMP / wr, 0.2 + 0.5 * ra) : 1)) / ns;
+        break;
+      }
+      if (step <= 0) { riser = -e; if (e > edge) edge = e; continue; }
+    }
+    let cov = m > DEEP[k] ? 1 : bedCover(k);
     if (cov <= 0) {
       // Beside a block. One that barely clears the snow has no face to show.
       const e = _mLast - 0.12 * sstep(0.22, 0.08, Math.min(y1, cap) - hb);
       riser = -_mLast; if (e > edge) edge = e;
       continue;
     }
+    if (step < cov) cov = step;
     let y = y0 + T * cov;
     if (y > cap) { _over = cap - hb; _cov = cov; return cap - dip; }
     _over = y1 - hb; _cov = cov;
@@ -725,8 +797,10 @@ function rockOver(x, z, h) {
   if (z > -6.5) {
     // Wind scoop along the foot of the face toward the track, so that the
     // snow of the bank does not lean against the rock.
-    const dl = x - faceXL(z);
-    const sc = sstep(-0.31, -0.17, dl) * sstep(0.45, 0.2, dl) * sstep(BT.zf + 0.3, BT.zf + 1.0, z) * sstep(-0.9, -1.25, z);
+    const dl = x - faceLow(z);
+    let sc = sstep(-0.31, -0.17, dl) * sstep(0.45, 0.2, dl) * sstep(BT.zf + 0.3, BT.zf + 1.0, z) * sstep(-0.9, -1.25, z);
+    // Only where a wall stands for the wind to scour along.
+    if (sc > 0) sc *= sstep(0.15, 0.7, roofAt(x - dl + 0.2, z) - h);
     if (sc > 0) h -= 0.2 * sc;
     const y = buttressTop(x, z, h);
     // Rock value before any snow lodged on it. Rock that lies just under the
@@ -752,6 +826,15 @@ function rockOver(x, z, h) {
       for (let i = 0; i < 4; i++) if ((out >> RING_OPP[2 * i]) & (out >> RING_OPP[2 * i + 1]) & 1) r = Math.max(r, 0.9);
     }
     _rock = r * lerp(1, ROCK_SNOW, lodged);
+    if (_rock < 0.045 && z < -3.0) {
+      // Chips fallen from the wall lie on the snow within a pace of its foot,
+      // in patches: a few hundredths of rock value mark where (render only).
+      const dv = faceXL(z) - x;
+      if (dv > -0.25 && dv < 0.9) {
+        const cz = 0.045 * sstep(0.9, 0.3, dv) * sstep(BT.zf + 0.5, BT.zf + 1.0, z - SUN_SH * (x - BT.x0)) * sstep(0.2, 0.7, roofAt(x + dv + 0.2, z) - h) * sstep(0.22, 0.45, noise2(x * 2.3 + 3.7, z * 2.3 - 8.1));
+        if (cz > _rock) _rock = cz;
+      }
+    }
     return above ? lerp(h, y, m) : h;
   }
   if (Math.abs(z - OUTCROP.cz) < 3.4) {
