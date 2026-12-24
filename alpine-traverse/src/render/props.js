@@ -840,7 +840,13 @@ export function buildLeftGlove() {
 // (big toe toward −X) and mirrored for the left.
 export const BOOT = { ankle: [0, 0.10, 0.045], top: 0.30 };
 
-const BOOT_ORANGE = [0.9, 0.25, 0.02];
+// What the climber sees of it from 1.4 m up is the forefoot: a scuffed rubber toe bumper, dark
+// brown leather with a lace cover, the crampon's wire toe bail, the orange-red safety strap
+// running back from the bail to the ankle, steel rails and points around the outline, and the
+// trouser cuff over the boot top. Nothing is black, so the forms still separate in blue shade.
+// The model stops inside that cuff, below BOOT.top; the shin of the rig covers the rest.
+const BOOT_STRAP = [0.37, 0.088, 0.035];
+const BOOT_SNOW = [0.86, 0.88, 0.92];
 const fpHeelMid = makeRC([0, 0, 0.114], [0.002, 0, 0.02], 0.041, 0.0435);
 const fpMidBall = makeRC([0.002, 0, 0.02], [0, 0, -0.085], 0.0435, 0.055);
 const fpBallToe = makeRC([0, 0, -0.085], [-0.007, 0, -0.112], 0.055, 0.043);
@@ -848,68 +854,110 @@ function footprint(x, z) {
   return Math.min(rcd(fpHeelMid, x, 0, z), rcd(fpMidBall, x, 0, z), rcd(fpBallToe, x, 0, z));
 }
 const soleLift = (z) => 0.012 * Math.pow(sstep(-0.07, -0.158, z), 1.4) + 0.004 * sstep(0.115, 0.158, z);
-const domeH = (z) => mix(0.076, 0.114, sstep(-0.145, -0.02, z));
-const randH = (z) => 0.05 + 0.02 * sstep(-0.095, -0.15, z) + 0.012 * sstep(0.10, 0.15, z);
-const SHAFT_ZS = 1.2;
-const bootShaft = makeRC([0, 0.06, 0.075 / SHAFT_ZS], [0, 0.34, 0.058 / SHAFT_ZS], 0.0465, 0.0505);
-
-function bootComps(x, y, z, o) {
-  const d2 = footprint(x, z), lift = soleLift(z), yy = y - lift;
-  // sole slab
-  const sx = d2 + 0.003, sY = Math.abs(yy - 0.014) - 0.014 + 0.003;
-  const dSole = Math.hypot(Math.max(sx, 0), Math.max(sY, 0)) + Math.min(Math.max(sx, sY), 0) - 0.003;
-  // foot dome with rounded top edge
-  const rt = 0.036, H = domeH(z);
-  const qx = d2 + 0.003 + rt, qy = yy - (H - rt);
-  const dDome = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - rt;
-  const dShaft = rcd(bootShaft, x, y, z / SHAFT_ZS);
-  o[0] = dSole; o[1] = dDome; o[2] = dShaft; o[3] = d2;
+// Heights below are measured from the lifted sole underside (yy = y − soleLift).
+const soleH = (z) => mix(0.024, 0.035, sstep(-0.05, 0.10, z));
+const upperInset = (z) => 0.0045 + 0.0045 * sstep(-0.112, -0.15, z) + 0.004 * sstep(0.118, 0.152, z);
+const vampH = (z) => 0.066 + 0.058 * sstep(-0.152, 0.0, z) - 0.022 * sstep(0.04, 0.14, z);
+const vampR = (z) => mix(0.024, 0.038, sstep(-0.14, -0.03, z));
+const randTop = (z) => soleH(z) + 0.02 + 0.012 * sstep(-0.08, -0.13, z) + 0.016 * sstep(0.085, 0.14, z);
+const toeCapZ = (x) => -0.122 + 9 * (x + 0.005) * (x + 0.005);
+const SHAFT_ZS = 1.2, CUFF_ZS = 1.16;
+const bootShaft = makeRC([0, 0.065, 0.064 / SHAFT_ZS], [0, 0.30, 0.040 / SHAFT_ZS], 0.041, 0.044);
+// Trouser cuff: a flared hem over the boot top. It closes in toward the ankle joint (BOOT.ankle
+// + 0.06 up, where the rig hangs the shin), so the end of the shin swallows its top at any lean.
+const CUFF_TOP = 0.19;
+const bootCuff = makeRC([0, 0.105, 0.058 / CUFF_ZS], [0, CUFF_TOP, 0.047 / CUFF_ZS], 0.0605, 0.029);
+const cuffHem = (x, z) => 0.112 + 0.02 * sstep(0.035, -0.04, z - 0.058) + 0.0025 * Math.sin(x * 83 + 1.1) * Math.cos(z * 61 + 0.4);
+const cuffFold = (x, y, z) => (vnoise(x * 36 + 2, y * 8, z * 36 + 5) - 0.5) * 1.4 + (vnoise(x * 80 + y * 40, y * 30, z * 80) - 0.5) * 0.6;
+function cuffD(x, y, z) {
+  const rc = rcd(bootCuff, x, y, z / CUFF_ZS), yh = cuffHem(x, z);
+  let a = rc - 0.004 * sstep(0.035, 0, y - yh);                       // the hem bells out
+  if (rc < 0.016 && rc > -0.016) a -= 0.0032 * cuffFold(x, y, z);
+  const b = yh - y, r = 0.0035;
+  return Math.min(Math.max(a + r, b + r), 0) + Math.hypot(Math.max(a + r, 0), Math.max(b + r, 0)) - r;
 }
-const bo = [0, 0, 0, 0];
-function bootUpper(x, y, z) {
-  bootComps(x, y, z, bo);
-  return smin(bo[1], bo[2], 0.034);
+
+// o: [sole, upper, rand zone (< 0 inside), footprint distance, lace cover weight, yy]
+function bootParts(x, y, z, o) {
+  const d2 = footprint(x, z), yy = y - soleLift(z);
+  // sole unit: thicker under the heel
+  const h = soleH(z), sx = d2 + 0.0025, sY = Math.abs(yy - h * 0.5) - h * 0.5 + 0.0025;
+  const dSole = Math.hypot(Math.max(sx, 0), Math.max(sY, 0)) + Math.min(Math.max(sx, sY), 0) - 0.0025;
+  // vamp: the foot dome, set in from the sole edge so the welt shows, crowned across
+  const rt = vampR(z), qx = d2 + upperInset(z) + rt, qy = yy - (vampH(z) - rt) + 1.5 * (x + 0.004) * (x + 0.004);
+  const dVamp = Math.max(Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - rt, 0.008 - yy);
+  const dShaft = Math.max(rcd(bootShaft, x, y, z / SHAFT_ZS), y - 0.15);
+  const capZ = toeCapZ(x);
+  const lace = sstep(0.018, 0.013, Math.abs(x + 0.003)) * sstep(0.004, 0.014, z - capZ) * sstep(0.06, 0.03, z);
+  o[0] = dSole; o[1] = smin(dVamp, dShaft, 0.03) - 0.002 * lace;
+  o[2] = Math.min(yy - randTop(z), z - capZ); o[3] = d2; o[4] = lace; o[5] = yy;
+}
+const bo = [0, 0, 0, 0, 0, 0];
+// Rubber rand and toe cap: the lower upper, 2 mm proud.
+const withRand = (up, zone) => smin(up, Math.max(up - 0.002, zone), 0.0015);
+// The boot alone (no snow, no cuff): what the straps lie on.
+function bootCore(x, y, z) {
+  bootParts(x, y, z, bo);
+  return Math.min(withRand(bo[1], bo[2]), bo[0]);
+}
+// Snow: packed into the welt corner here and there, and stuck on in patches low on the boot.
+const weltSnow = (x, z) => sstep(0.5, 0.66, vnoise(x * 34 + 1.3, 3.3, z * 34 + 8.1) + 0.12 * sstep(-0.07, -0.14, z));
+// Height of the snow bead in the corner between upper and welt (nothing on the sole's side wall).
+function weltBead(up, dSole, x, z, yy) {
+  const h = soleH(z);
+  if (yy < h - 0.006 || Math.abs(up - dSole) > 0.015) return 0;
+  return (Math.min(up, dSole) - smin(up, dSole, 0.003 + 0.012 * weltSnow(x, z))) * sstep(h - 0.006, h - 0.001, yy);
+}
+function patchSnow(x, y, z, yy) {
+  if (yy > 0.125 || yy < 0.004) return 0;
+  const n = 0.45 * vnoise(x * 46 + 3.1, y * 46 + 7.7, z * 46 + 1.3) + 0.35 * vnoise(x * 97 + 1.2, y * 97 + 4.5, z * 97) + 0.2 * vnoise(x * 190, y * 190 + 2, z * 190);
+  const thr = 0.67 - 0.05 * sstep(0.09, 0.03, yy) - 0.05 * sstep(-0.07, -0.14, z);
+  return sstep(thr, thr + 0.05, n) * sstep(0.125, 0.09, yy) * sstep(0.004, 0.012, yy);
 }
 function bootSDF(x, y, z) {
-  bootComps(x, y, z, bo);
-  const dSole = bo[0], yy = y - soleLift(z);
-  let d = smin(bo[1], bo[2], 0.034);
-  // rubber rand: the lower upper, 1.6 mm proud
-  const dRand = Math.max(d - 0.0016, yy - randH(z));
-  d = smin(d, dRand, 0.0015);
-  // padded collar at the top
-  const dCol = Math.max(d - 0.003, Math.abs(y - 0.283) - 0.013);
-  d = smin(d, dCol, 0.004);
-  d = Math.min(d, dSole);
-  return Math.max(d, y - BOOT.top);
+  bootParts(x, y, z, bo);
+  const dSole = bo[0], yy = bo[5], up = withRand(bo[1], bo[2]);
+  let d = Math.min(up, dSole);
+  if (d < 0.016 && d > -0.016 && yy < 0.14) d -= weltBead(up, dSole, x, z, yy) + 0.003 * patchSnow(x, y, z, yy);
+  d = Math.min(d, cuffD(x, y, z));
+  return d;
 }
 function bootPaint(x, y, z, nx, ny, nz, o) {
-  bootComps(x, y, z, bo);
-  const dSole = bo[0], yy = y - soleLift(z);
-  const up = smin(bo[1], bo[2], 0.034);
+  bootParts(x, y, z, bo);
+  const dSole = bo[0], zone = bo[2], lace = bo[4], yy = bo[5], up = withRand(bo[1], bo[2]);
+  const body = Math.min(up, dSole), dc = cuffD(x, y, z);
   const n1 = fbm(x * 45, y * 45, z * 45) - 0.5, n2 = fbm(x * 210, y * 210 + 5, z * 210) - 0.5;
-  // upper: matte black softshell gaiter
-  let c = 0.026 * (1 + n1 * 0.4 + n2 * 0.3), tintB = 1.08, rough = 0.78;
-  // dark grey side panels: a band sweeping from the heel up to the front of the ankle
-  const sweep = y - 0.075 - (0.07 - z) * 0.55;
-  const wPanel = sstep(0.0, 0.006, sweep) * sstep(0.062, 0.054, sweep) * sstep(0.012, 0.02, Math.abs(x)) * sstep(0.262, 0.25, y);
-  c = mix(c, 0.072 * (1 + n2 * 0.3), wPanel); rough = mix(rough, 0.62, wPanel);
-  // zip flap down the front
-  const front = sstep(0.011, 0.007, Math.abs(x)) * sstep(0.02, 0.0, z - (0.03 - (y - 0.1) * 0.12)) * sstep(0.085, 0.10, y);
-  c = mix(c, 0.012, front); rough = mix(rough, 0.38, front);
-  // collar
-  const wCol = sstep(0.268, 0.272, y);
-  c = mix(c, 0.06 * (1 + n2 * 0.3), wCol); rough = mix(rough, 0.8, wCol);
-  // rand
-  const wRand = sstep(0.003, -0.001, yy - randH(z));
-  c = mix(c, 0.017 * (1 + n1 * 0.3), wRand); rough = mix(rough, 0.55, wRand);
-  // sole
-  const wSole = sstep(0.0015, -0.0005, dSole - up) * sstep(0.031, 0.028, yy);
-  const mid = sstep(0.019, 0.021, yy) * sstep(0.03, 0.027, yy);
-  c = mix(c, mix(0.011, 0.05, mid), wSole); rough = mix(rough, 0.9, wSole);
+  let r, g, b, rough;
+  if (dc < body + 0.001) {
+    // trouser cuff: dark grey softshell, folds lighter on the ridges, a stitched hem
+    const k = (1 + cuffFold(x, y, z) * 0.22 + n2 * 0.25) * (1 - 0.2 * sstep(0.012, 0.008, y - cuffHem(x, z))) * (ny < -0.35 ? 0.3 : 1);
+    r = 0.112 * k; g = 0.112 * k; b = 0.118 * k; rough = 0.86;
+  } else if (dSole < up + 0.0006) {
+    // black outsole, grey midsole, black welt on top
+    const h = soleH(z), mid = sstep(0.010, 0.012, yy) * sstep(h - 0.002, h - 0.004, yy);
+    const c = mix(0.03, 0.085, mid) * (1 + n1 * 0.3);
+    r = c; g = c; b = c * 1.05; rough = 0.9;
+  } else {
+    const scuff = sstep(0.5, 0.72, fbm(x * 95 + 9, y * 60, z * 95 + 2));
+    let c = 0.078 * (1 + n1 * 0.3 + n2 * 0.3), warm = 1;                        // leather upper, dark red-brown
+    rough = 0.84;
+    c = mix(c, 0.055, lace); rough = mix(rough, 0.5, lace); warm = 1 - lace;   // lace cover
+    const wRand = sstep(0.0015, -0.0015, zone);
+    c = mix(c, 0.042 * (1 + n1 * 0.3) + 0.06 * scuff, wRand); rough = mix(rough, 0.6, wRand); warm *= 1 - wRand;
+    const wCap = sstep(0.002, -0.005, z - toeCapZ(x)) * sstep(soleH(z) + 0.004, soleH(z) + 0.012, yy);
+    c = mix(c, 0.075 * (1 + n1 * 0.3) + 0.11 * scuff, wCap); rough = mix(rough, 0.72, wCap);   // scuffed toe cap
+    r = c * (1 + 0.38 * warm); g = c; b = c * (1 - 0.24 * warm);
+  }
+  if (dc >= body + 0.001 && yy < 0.14) {
+    // dusting on what faces up, thicker toward the toe
+    const dust = sstep(0.5, 0.8, fbm(x * 150 + 5, y * 150, z * 150 + 3)) * sstep(0.25, 0.85, ny) * (0.1 + 0.3 * sstep(-0.05, -0.13, z));
+    const sn = Math.max(sstep(0.0011, 0.002, weltBead(up, dSole, x, z, yy)), sstep(0.2, 0.5, patchSnow(x, y, z, yy)) * sstep(-0.5, 0.1, ny), dust);
+    const k = 1 + n2 * 0.1;
+    r = mix(r, BOOT_SNOW[0] * k, sn); g = mix(g, BOOT_SNOW[1] * k, sn); b = mix(b, BOOT_SNOW[2] * k, sn); rough = mix(rough, 0.93, sn);
+  }
   const cav = 1 - clamp(bootSDF(x + nx * 0.008, y + ny * 0.008, z + nz * 0.008) / 0.008, 0, 1);
-  c *= 1 - 0.4 * cav;
-  o[0] = c; o[1] = c; o[2] = c * tintB; o[3] = rough; o[4] = 0;
+  const k = 1 - 0.45 * cav;
+  o[0] = r * k; o[1] = g * k; o[2] = b * k; o[3] = rough; o[4] = 0;
 }
 
 function sdfGrad(sdf, p, h = 0.0015) {
@@ -978,110 +1026,214 @@ function traceOutline(f2, cx, cz, n) {
   }
   return out;
 }
+// Round wire along a polyline (n-gon section); closed makes a ring.
+function wire(soup, pts, r, n = 6, closed = false) {
+  const m = pts.length, rings = [];
+  for (let i = 0; i < m; i++) {
+    const a = pts[closed ? (i + m - 1) % m : Math.max(i - 1, 0)], b = pts[closed ? (i + 1) % m : Math.min(i + 1, m - 1)];
+    const t = norm3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+    const ref = Math.abs(t[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0], k = ref[0] * t[0] + ref[1] * t[1] + ref[2] * t[2];
+    const u = norm3([ref[0] - t[0] * k, ref[1] - t[1] * k, ref[2] - t[2] * k]);
+    const v = [t[1] * u[2] - t[2] * u[1], t[2] * u[0] - t[0] * u[2], t[0] * u[1] - t[1] * u[0]];
+    const ring = [];
+    for (let j = 0; j < n; j++) {
+      const an = 2 * Math.PI * j / n, c = Math.cos(an) * r, s = Math.sin(an) * r;
+      ring.push([pts[i][0] + u[0] * c + v[0] * s, pts[i][1] + u[1] * c + v[1] * s, pts[i][2] + u[2] * c + v[2] * s]);
+    }
+    rings.push(ring);
+  }
+  soup.loft(rings, { closeLoop: closed });
+}
+// Lump of snow: a noisy ellipsoid.
+function snowClump(soup, c, r, seed, nu = 9, nv = 6) {
+  const P = (j, i) => {
+    const a = Math.PI * j / nv, b = 2 * Math.PI * i / nu, dx = Math.sin(a) * Math.cos(b), dy = Math.cos(a), dz = Math.sin(a) * Math.sin(b);
+    const k = 0.7 + 0.6 * vnoise(dx * 1.9 + seed, dy * 1.9 + seed * 0.37, dz * 1.9 - seed);
+    return [c[0] + r[0] * k * dx, c[1] + r[1] * k * dy, c[2] + r[2] * k * dz];
+  };
+  const top = P(0, 0), bot = P(nv, 0);
+  for (let i = 0; i < nu; i++) {
+    const i1 = (i + 1) % nu;
+    soup.tri(top, P(1, i1), P(1, i));
+    for (let j = 1; j < nv - 1; j++) soup.quad(P(j, i), P(j, i1), P(j + 1, i1), P(j + 1, i));
+    soup.tri(bot, P(nv - 1, i), P(nv - 1, i1));
+  }
+}
 
 function strapPaint(x, y, z, nx, ny, nz, o) {
-  const n = fbm(x * 400, y * 400, z * 400) - 0.5;
-  const k = 1 + n * 0.35;
-  o[0] = BOOT_ORANGE[0] * k; o[1] = BOOT_ORANGE[1] * k; o[2] = BOOT_ORANGE[2] * k; o[3] = 0.5 + n * 0.1; o[4] = 0;
+  const n = fbm(x * 400, y * 400, z * 400) - 0.5, dirt = fbm(x * 30 + 4, y * 30, z * 30 + 9) - 0.5;
+  const k = (1 + n * 0.3) * (1 + dirt * 0.5);
+  o[0] = BOOT_STRAP[0] * k; o[1] = BOOT_STRAP[1] * k; o[2] = BOOT_STRAP[2] * k; o[3] = 0.62 + n * 0.1; o[4] = 0;
+}
+function bootSnowPaint(x, y, z, nx, ny, nz, o) {
+  const k = 1 + (fbm(x * 160, y * 160, z * 160) - 0.5) * 0.14;
+  o[0] = BOOT_SNOW[0] * k; o[1] = BOOT_SNOW[1] * k; o[2] = BOOT_SNOW[2] * k; o[3] = 0.93; o[4] = 0;
 }
 
 let bootCache = null;
 function buildRightBootParts() {
   const parts = [];
-  parts.push(meshSDF(bootSDF, [-0.066, -0.006, -0.166], [0.066, 0.306, 0.166], 0.005, bootPaint));
+  parts.push(meshSDF(bootSDF, [-0.074, -0.006, -0.166], [0.074, 0.24, 0.166], 0.004, bootPaint));
 
-  // ── crampon ──
-  const frameY = (z) => soleLift(z);
-  const plate = (z0, z1, zc, inset, holeInset) => {
-    const outer = (x, z) => Math.max(footprint(x, z) + inset, z0 - z, z - z1);
-    const inner = (x, z) => Math.max(footprint(x, z) + holeInset, z0 + 0.013 - z, z - z1 + 0.013);
-    const N = 44, po = traceOutline(outer, 0, zc, N), pi = traceOutline(inner, 0, zc, N), rings = [];
+  // ── crampon: two steel frames 4.5 mm proud of the sole edge, joined by a bar under the arch ──
+  const frameY = soleLift, PROUD = 0.0045;
+  const frame = (z0, z1, zc) => {
+    const outer = (x, z) => Math.max(footprint(x, z) - PROUD, z0 - z, z - z1);
+    const inner = (x, z) => Math.max(footprint(x, z) + 0.0105, z0 + 0.013 - z, z - z1 + 0.013);
+    const N = 56, po = traceOutline(outer, 0, zc, N), pi = traceOutline(inner, 0, zc, N), rings = [];
     for (let i = 0; i < N; i++) {
       const yo = frameY(po[i][1]), yi = frameY(pi[i][1]);
-      rings.push([[po[i][0], yo + 0.0012, po[i][1]], [po[i][0], yo - 0.0034, po[i][1]], [pi[i][0], yi - 0.0034, pi[i][1]], [pi[i][0], yi + 0.0012, pi[i][1]]]);
+      rings.push([[po[i][0], yo + 0.0014, po[i][1]], [po[i][0], yo - 0.0036, po[i][1]], [pi[i][0], yi - 0.0036, pi[i][1]], [pi[i][0], yi + 0.0014, pi[i][1]]]);
     }
     const s = new Soup();
     s.loft(rings, { closeLoop: true });
     parts.push(s.build(steelPaint, 40));
   };
-  plate(-0.150, -0.022, -0.086, 0.004, 0.017);
-  plate(0.058, 0.151, 0.105, 0.004, 0.017);
-  { const s = new Soup(); s.box(0, -0.0012, 0.020, 0.0085, 0.0022, 0.05); parts.push(s.build(steelPaint, 40)); }
+  frame(-0.175, -0.024, -0.086);
+  frame(0.058, 0.175, 0.105);
+  { const s = new Soup(); s.box(0, -0.0012, 0.018, 0.0085, 0.0022, 0.047); parts.push(s.build(steelPaint, 40)); }
 
-  // ten downward points
-  const edgeX = (z, sg) => {
-    let lo = 0, hi = 0.08;
-    for (let it = 0; it < 24; it++) { const m = (lo + hi) * 0.5; if (footprint(sg * m, z) + 0.0045 < 0) lo = m; else hi = m; }
+  // x of the outline `off` outside the sole edge, and the outward direction there
+  const edgeX = (z, sg, off) => {
+    let lo = 0, hi = 0.09;
+    for (let it = 0; it < 24; it++) { const m = (lo + hi) * 0.5; if (footprint(sg * m, z) < off) lo = m; else hi = m; }
     return sg * lo;
   };
-  const spike = (z, sg, rake) => {
-    const x = edgeX(z, sg), y0 = frameY(z) - 0.001, hl = 0.0075, ht = 0.0015;
-    const s = new Soup(), apex = [x + sg * 0.002, -0.028, z + rake];
-    const base = [[x - ht, y0, z - hl], [x + ht, y0, z - hl], [x + ht, y0, z + hl], [x - ht, y0, z + hl]];
+  const outN = (x, z) => norm3([footprint(x + 0.001, z) - footprint(x - 0.001, z), 0, footprint(x, z + 0.001) - footprint(x, z - 0.001)]);
+  // anti-balling plate lip, yellow, wrapped round the outside of the rails
+  const lipPaint = (x, y, z, nx, ny, nz, o) => {
+    const k = 1 + (fbm(x * 90, y * 90, z * 90) - 0.5) * 0.5;
+    o[0] = 0.40 * k; o[1] = 0.34 * k; o[2] = 0.07 * k; o[3] = 0.6; o[4] = 0;
+  };
+  const lip = (z0, z1, sg) => {
+    const s = new Soup(), rings = [], n = 14;
+    for (let i = 0; i <= n; i++) {
+      const z = mix(z0, z1, i / n), xi = edgeX(z, sg, PROUD - 0.0006), xo = edgeX(z, sg, PROUD + 0.0045), y = frameY(z);
+      rings.push([[xi, y + 0.0006, z], [xo, y + 0.0002, z], [xo, y - 0.0048, z], [xi, y - 0.0048, z]]);
+    }
+    s.loft(rings);
+    parts.push(s.build(lipPaint, 40));
+  };
+  // ten points, splayed outward so they show round the outline from above
+  const tips = [];
+  const point = (z, sg, rake, flare, len) => {
+    const x = edgeX(z, sg, PROUD), n = outN(x, z), t = [-n[2], 0, n[0]];
+    const y0 = frameY(z) - 0.001, hl = 0.0078, ht = 0.0014, cx = x - n[0] * ht, cz = z - n[2] * ht;
+    const apex = [x + n[0] * flare, y0 - len, z + n[2] * flare + rake];
+    const base = [[-ht, -hl], [ht, -hl], [ht, hl], [-ht, hl]].map(([a, b]) => [cx + n[0] * a + t[0] * b, y0, cz + n[2] * a + t[2] * b]);
     const mid = base.map((q) => [mix(q[0], apex[0], 0.86), mix(q[1], apex[1], 0.86), mix(q[2], apex[2], 0.86)]);
+    const s = new Soup();
     s.loft([base, mid, [apex, apex, apex, apex]], { capEnd: false });
     parts.push(s.build(steelPaint, 30));
+    tips.push([[x, y0, z], apex]);
   };
   for (const sg of [-1, 1]) {
-    spike(-0.118, sg, -0.012); spike(-0.078, sg, 0); spike(-0.036, sg, 0.002);
-    spike(0.074, sg, 0); spike(0.134, sg, 0.007);
+    point(-0.120, sg, -0.017, 0.012, 0.027); point(-0.078, sg, 0, 0.0095, 0.029); point(-0.034, sg, 0.002, 0.0085, 0.029);
+    point(0.072, sg, 0, 0.0085, 0.029); point(0.134, sg, 0.012, 0.0085, 0.029);
+    lip(-0.128, -0.028, sg); lip(0.064, 0.14, sg);
   }
-  // two horizontal front points
+  // two horizontal front points, well clear of the toe
+  const fronts = [];
   for (const sg of [-1, 1]) {
-    const xc = -0.007 + sg * 0.017, s = new Soup();
-    const zb = -0.136, yb = frameY(zb) - 0.001, tip = [xc + sg * 0.001, -0.004, -0.186];
-    const base = [[xc - 0.0065, yb + 0.0015, zb], [xc + 0.0065, yb + 0.0015, zb], [xc + 0.0065, yb - 0.002, zb], [xc - 0.0065, yb - 0.002, zb]];
-    const zm = -0.158, ym = mix(yb, tip[1], 0.45);
-    const mid = [[xc - 0.0052, ym + 0.0015, zm], [xc + 0.0052, ym + 0.0015, zm], [xc + 0.0052, ym - 0.002, zm], [xc - 0.0052, ym - 0.002, zm]];
-    s.loft([base, mid, [tip, tip, tip, tip]], { capEnd: false });
+    const xc = -0.006 + sg * 0.0185, s = new Soup(), hw = 0.0078;
+    const zb = -0.147, yb = frameY(zb) - 0.0012, tip = [xc + sg * 0.0025, -0.005, -0.194];
+    const ring = (z, w, y) => [[xc - w, y + 0.0016, z], [xc + w, y + 0.0016, z], [xc + w, y - 0.0022, z], [xc - w, y - 0.0022, z]];
+    s.loft([ring(zb, hw, yb), ring(-0.160, hw * 0.9, mix(yb, tip[1], 0.25)), ring(-0.176, hw * 0.6, mix(yb, tip[1], 0.6)), [tip, tip, tip, tip]], { capEnd: false });
     parts.push(s.build(steelPaint, 30));
+    fronts.push([xc, mix(yb, tip[1], 0.3), -0.163]);
+  }
+  // posts on the rails that carry the toe bail and the heel bail
+  const post = (z, sg, h) => {
+    const x = edgeX(z, sg, PROUD), y = frameY(z), s = new Soup();
+    s.box(x - sg * 0.0013, y + h * 0.5 - 0.002, z, 0.0013, h * 0.5, 0.0065);
+    parts.push(s.build(steelPaint, 40));
+    return [x - sg * 0.0026, y + h - 0.006, z];
+  };
+  const toePost = [post(-0.098, -1, 0.024), post(-0.098, 1, 0.024)], heelPost = [post(0.098, -1, 0.034), post(0.098, 1, 0.034)];
+  // wire toe bail: up from the front posts and round the toe on top of the welt
+  let bailFront;
+  {
+    const s = new Soup(), pts = [], f = (x, z) => footprint(x, z) + upperInset(z) - 0.0032, N = 20;
+    for (let i = 0; i <= N; i++) {
+      const a = mix(-1.75, 1.75, i / N), dx = Math.sin(a), dz = -Math.cos(a);
+      let lo = 0, hi = 0.08;
+      for (let it = 0; it < 22; it++) { const m = (lo + hi) * 0.5; if (f(-0.007 + dx * m, -0.112 + dz * m) < 0) lo = m; else hi = m; }
+      const x = -0.007 + dx * lo, z = -0.112 + dz * lo;
+      pts.push([x, soleLift(z) + soleH(z) + 0.0024, z]);
+    }
+    bailFront = pts[N / 2];
+    wire(s, [toePost[0], ...pts, toePost[1]], 0.002, 6);
+    parts.push(s.build(steelPaint, 50));
+    // the loop at the front of the bail the strap runs through
+    const c = [bailFront[0], bailFront[1] + 0.008, bailFront[2] + 0.001], ring = [], w = new Soup();
+    for (let i = 0; i < 10; i++) { const a = 2 * Math.PI * i / 10; ring.push([c[0] + Math.cos(a) * 0.0095, c[1] + Math.sin(a) * 0.0065, c[2] + Math.sin(a) * 0.002]); }
+    wire(w, ring, 0.0013, 5, true);
+    parts.push(w.build(steelPaint, 50));
   }
 
-  // ── binding ──
-  const up = bootSDF;
-  // toe strap: over the toe box, down to the frame on both sides
-  {
-    const s = new Soup(), tilt = 0.32, e1 = [1, 0, 0], e2 = norm3([0, 1, -tilt]);
-    const g = planarGuides(up, [0, 0.022, -0.105], e1, e2, -0.12, Math.PI + 0.12, 22);
-    ribbon(s, up, g, [0, tilt, 1], 0.020, 0.0028, false);
+  // ── binding: orange-red webbing over the boot itself ──
+  const up = bootCore;
+  // safety strap: from the loop on the toe bail back over the toe and along the instep, one run
+  // to each side of the ankle
+  for (const sg of [-1, 1]) {
+    const s = new Soup(), g = [];
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24, lean = 0.12 + 1.05 * Math.pow(t, 1.6), fwd = -2.2 * Math.pow(1 - t, 4);
+      g.push(castToSurface(up, [-0.006 * (1 - t), 0.035 + 0.03 * t, mix(-0.122, 0.05, t)], norm3([sg * lean, 1, fwd]), 0.3));
+    }
+    ribbon(s, up, g, norm3([1, 0, sg * 0.25]), 0.013, sg < 0 ? 0.0022 : 0.0032, false);
     parts.push(s.build(strapPaint, 40));
   }
-  // ankle strap: full loop from the heel lever round the front of the ankle
-  const tiltA = 0.2;
+  // ankle strap: from the heel lever round the front of the ankle, under the cuff
   {
-    const s = new Soup(), e1 = [1, 0, 0], e2 = norm3([0, tiltA, 1]);
-    const g = planarGuides(up, [0, 0.112, 0.06], e1, e2, 0, 2 * Math.PI, 44);
-    ribbon(s, up, g, [0, 1, -tiltA], 0.019, 0.0028, true);
+    const s = new Soup(), sl = 0.3, e1 = [1, 0, 0], e2 = norm3([0, -sl, 1]);
+    const g = planarGuides(up, [0, 0.105, 0.058], e1, e2, 0, 2 * Math.PI, 40);
+    ribbon(s, up, g, [0, 1, sl], 0.018, 0.0028, true);
     parts.push(s.build(strapPaint, 40));
   }
-  // strap from the toe harness back to the ankle strap, along the top of the foot
+  // heel lever hugging the heel, with its steel bail down to the rear posts
   {
     const s = new Soup(), g = [];
-    for (let i = 0; i <= 12; i++) { const z = mix(-0.118, 0.012, i / 12); g.push(castToSurface(up, [0, 0.02, z], norm3([0, 1, -0.25]), 0.3)); }
-    ribbon(s, up, g, [1, 0, 0], 0.014, 0.0024, false);
-    parts.push(s.build(strapPaint, 40));
-  }
-  // heel lever (orange) hugging the heel, with its steel bail down to the frame
-  {
-    const s = new Soup(), g = [];
-    for (let i = 0; i <= 8; i++) { const y = mix(0.03, 0.092, i / 8); g.push(castToSurface(up, [0, y, 0.06], [0, 0, 1], 0.3)); }
-    ribbon(s, up, g, [1, 0, 0], 0.027, 0.0085, false);
-    parts.push(s.build(strapPaint, 40));
-    const heelPt = castToSurface(up, [0, 0.034, 0.06], [0, 0, 1], 0.3);
+    for (let i = 0; i <= 8; i++) { const y = mix(0.036, 0.102, i / 8); g.push(castToSurface(up, [0, y, 0.06], [0, 0, 1], 0.3)); }
+    ribbon(s, up, g, [1, 0, 0], 0.026, 0.008, false);
+    parts.push(s.build((x, y, z, nx, ny, nz, o) => { strapPaint(x, y, z, nx, ny, nz, o); o[0] *= 0.8; o[1] *= 0.8; o[2] *= 0.8; o[3] = 0.4; }, 40));
+    const heel = castToSurface(up, [0, 0.044, 0.06], [0, 0, 1], 0.3), zb = heel[2] + 0.006;
     for (const sg of [-1, 1]) {
       const b = new Soup();
-      rod(b, [sg * 0.036, 0.0, 0.118], [sg * 0.0135, 0.034, heelPt[2] + 0.006], 0.0017, 6);
+      wire(b, [heelPost[sg < 0 ? 0 : 1], [sg * 0.031, 0.038, 0.13], [sg * 0.0145, 0.044, zb]], 0.0017, 6);
       parts.push(b.build(steelPaint, 50));
     }
     const b = new Soup();
-    rod(b, [-0.0135, 0.034, heelPt[2] + 0.006], [0.0135, 0.034, heelPt[2] + 0.006], 0.0017, 6);
+    rod(b, [-0.0145, 0.044, zb], [0.0145, 0.044, zb], 0.0017, 6);
     parts.push(b.build(steelPaint, 50));
   }
   // buckle on the outside of the ankle strap
   {
-    const c = castToSurface(up, [0, 0.112, 0.045], norm3([1, 0.02, 0]), 0.3), s = new Soup();
-    s.box(c[0] + 0.004, c[1], c[2], 0.003, 0.012, 0.011);
-    parts.push(s.build(flatPaint([0.05, 0.05, 0.055], 0.45, 0.6), 40));
+    const c = castToSurface(up, [0, 0.108, 0.05], norm3([1, 0.05, -0.25]), 0.3), s = new Soup();
+    s.box(c[0] + 0.0035, c[1], c[2], 0.0028, 0.011, 0.009);
+    parts.push(s.build(flatPaint([0.3, 0.3, 0.31], 0.4, 1), 40));
+  }
+  // pale tab on the front of the cuff
+  {
+    const s = new Soup(), g = [];
+    for (let i = 0; i <= 6; i++) g.push(castToSurface(cuffD, [mix(-0.013, 0.013, i / 6) - 0.004, 0.143, 0.05], [0, 0, -1], 0.3));
+    ribbon(s, cuffD, g, [0, 1, 0], 0.01, 0.0012, false);
+    parts.push(s.build(flatPaint([0.30, 0.27, 0.2], 0.7, 0), 40));
+  }
+
+  // ── snow carried on the crampon ──
+  {
+    const s = new Soup();
+    let seed = 1;
+    const lump = (c, r) => snowClump(s, c, r, seed++ * 3.71);
+    tips.forEach(([root, apex], i) => {
+      const h = hash3(i, 7, 3), k = 0.1 + 0.3 * hash3(i, 2, 9), q = 0.0035 + 0.004 * h;
+      if (h > 0.3) lump([mix(root[0], apex[0], k), root[1] - 0.001, mix(root[2], apex[2], k)], [q, q * 0.7, q * 1.3]);
+      if (h < 0.55) lump([root[0], root[1] + 0.002, root[2] + (h - 0.3) * 0.08], [0.004, 0.003, 0.012 + 0.012 * h]);   // smear along the rail
+    });
+    lump([fronts[0][0], fronts[0][1] + 0.002, fronts[0][2] + 0.008], [0.006, 0.0035, 0.011]);
+    lump([-0.012, frameY(-0.156) + 0.003, -0.157], [0.011, 0.004, 0.005]);      // between the front points
+    parts.push(s.build(bootSnowPaint, 70));
   }
   return parts;
 }
