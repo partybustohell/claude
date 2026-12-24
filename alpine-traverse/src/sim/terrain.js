@@ -936,10 +936,91 @@ export function basinSculpt(x, z, h) {
   // old relief is left on the floor.
   return h - 0.85 * w * 0.5 * (over + Math.sqrt(over * over + 3600));
 }
+// Three more changes to the shape, all further than 600 m from the route.
+//  - The pyramid's summit is a level crest half a kilometre long in the data
+//    and reads as a dome. What stands above HORN.base is drawn in toward one
+//    point of that crest: heights above the base are scaled, by more than one
+//    at the point and by HORN.keep around it, so every rib and gully of the
+//    upper mountain stays, on a slimmer peak that comes to a point.
+const HORN = { x: -1230, z: -2500, base: 400, keep: 0.60, tip: 0.42, r: 200, r0: 500, r1: 900 };
+function hornSculpt(x, z, h) {
+  const H = HORN;
+  if (h <= H.base) return h;
+  const r = Math.hypot(x - H.x, z - H.z);
+  if (r >= H.r1) return h;
+  const out = sstep(H.r0, H.r1, r);
+  return H.base + (h - H.base) * (lerp(H.keep, 1, out) + H.tip * Math.exp(-r / H.r) * (1 - out));
+}
+//  - Under this low sun the lower third of the pyramid stands in the shadow of
+//    the mountain on the sun's side. The crest the route follows runs on
+//    toward that side nearly level, and its shadow reaches only the
+//    pyramid's foot. It is raised into a wall beyond the right edge of every
+//    view of the pass (the reference pass never sees further right than 64
+//    degrees from the route; the wall starts at WALL.az0 and its crest runs
+//    out along WALL.az). The crest's height is set per sun ray (WALL_C: the
+//    ray's offset across the sun's direction, WALL_H: the height there), so
+//    the edge of the shadow has the outline wanted on the pyramid's face.
+const WALL = { az: 70 * DEG, az0: 66 * DEG, t0: 600, t1: 3700, back: 1.1 };
+const WALL_C = [-2600, -2300, -2000, -1750, -1575, -1445, -1360, -1165, -945, -860, -755, -600, -450];
+const WALL_H = [-200, 700, 980, 880, 895, 950, 885, 720, 610, 540, 535, 300, -200];
+const WALL_LX = Math.sin(WALL.az), WALL_LZ = -Math.cos(WALL.az), WALL_M0 = -Math.tan(WALL.az - WALL.az0), WALL_M1 = 0.18 * WALL_M0;
+function wallSculpt(x, z, h) {
+  const t = x * WALL_LX + z * WALL_LZ; // along the crest
+  if (t <= WALL.t0 || t >= WALL.t1) return h;
+  const u = z * WALL_LX - x * WALL_LZ; // across it, toward the sun
+  const m = sstep(WALL_M0 * t, WALL_M1 * t, u);
+  if (m <= 0) return h;
+  const c = SUN_UX * z - SUN_UZ * x;
+  if (c <= WALL_C[0] || c >= WALL_C[WALL_C.length - 1]) return h;
+  let k = 1;
+  while (c > WALL_C[k]) k++;
+  const f = (c - WALL_C[k - 1]) / (WALL_C[k] - WALL_C[k - 1]);
+  const top = lerp(WALL_H[k - 1], WALL_H[k], f * f * (3 - 2 * f)) + 22 * noise2(c / 70, 3.7) - WALL.back * Math.max(u, 0);
+  return top > h ? h + m * (top - h) : h;
+}
+//  - The massif that closed the basin on the left stood where the trough now
+//    runs. The film has such a range, snow-capped and in the sun, further off
+//    and further right: beyond the pyramid's west flank. The surveyed massif
+//    is set down again turned RANGE.rot about the route and RANGE.s times as
+//    far away and as high, so from the route it has the outline it had, 13
+//    degrees to the right and in thicker air; it stands only where it is
+//    higher than the ground it is set on.
+const RANGE = { rot: 13 * DEG, s: 1.3, a0: -78 * DEG, a1: -75 * DEG, a2: -58 * DEG, a3: -54 * DEG, d0: 2700, d1: 3100, d2: 5200, d3: 5800 };
+function rangeLayer(g) {
+  const R = RANGE, n = g.n, c = g.cell, H = g.h;
+  const i0 = Math.max(0, Math.floor((R.s * R.d3 * Math.sin(R.a0 + R.rot) - g.x0) / c)), i1 = Math.min(n - 1, Math.ceil((R.s * R.d0 * Math.sin(R.a3 + R.rot) - g.x0) / c));
+  const j0 = Math.max(0, Math.floor((-R.s * R.d3 * Math.cos(R.a3 + R.rot) - g.z0) / c)), j1 = Math.min(n - 1, Math.ceil((-R.s * R.d0 * Math.cos(R.a0 + R.rot) - g.z0) / c));
+  const w = i1 - i0 + 1, T = new Float32Array(w * Math.max(j1 - j0 + 1, 0)), M = new Float32Array(T.length);
+  const cr = Math.cos(R.rot) / R.s, sr = Math.sin(R.rot) / R.s;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const x = g.x0 + i * c, z = g.z0 + j * c;
+    const xs = x * cr + z * sr, zs = z * cr - x * sr; // the same point of the surveyed massif
+    const d = Math.hypot(xs, zs);
+    if (d <= R.d0 || d >= R.d3) continue;
+    const a = Math.atan2(xs, -zs);
+    if (a <= R.a0 || a >= R.a3) continue;
+    const gx = (xs - g.x0) / c, gz = (zs - g.z0) / c, p = gx | 0, q = gz | 0, fx = gx - p, fz = gz - q, k = q * n + p;
+    if (p < 0 || q < 0 || p > n - 2 || q > n - 2) continue;
+    const o = (j - j0) * w + i - i0;
+    T[o] = R.s * ((H[k] * (1 - fx) + H[k + 1] * fx) * (1 - fz) + (H[k + n] * (1 - fx) + H[k + n + 1] * fx) * fz);
+    M[o] = sstep(R.a0, R.a1, a) * (1 - sstep(R.a2, R.a3, a)) * sstep(R.d0, R.d1, d) * (1 - sstep(R.d2, R.d3, d));
+  }
+  return () => {
+    for (let j = j0; j <= j1; j++) for (let i = i0, k = j * n + i0, o = (j - j0) * w; i <= i1; i++, k++, o++) if (T[o] > H[k]) H[k] += M[o] * (T[o] - H[k]);
+  };
+}
 function sculptGrid(g) {
-  const i0 = Math.max(0, Math.floor((-10200 - g.x0) / g.cell)), i1 = Math.min(g.n - 1, Math.ceil((900 - g.x0) / g.cell));
-  const j0 = Math.max(0, Math.floor((-5400 - g.z0) / g.cell)), j1 = Math.min(g.n - 1, Math.ceil((2400 - g.z0) / g.cell));
-  for (let j = j0; j <= j1; j++) for (let i = i0, k = j * g.n + i0; i <= i1; i++, k++) g.h[k] = basinSculpt(g.x0 + i * g.cell, g.z0 + j * g.cell, g.h[k]);
+  const H = g.h;
+  const each = (x0, x1, z0, z1, fn) => {
+    const i0 = Math.max(0, Math.floor((x0 - g.x0) / g.cell)), i1 = Math.min(g.n - 1, Math.ceil((x1 - g.x0) / g.cell));
+    const j0 = Math.max(0, Math.floor((z0 - g.z0) / g.cell)), j1 = Math.min(g.n - 1, Math.ceil((z1 - g.z0) / g.cell));
+    for (let j = j0; j <= j1; j++) for (let i = i0, k = j * g.n + i0; i <= i1; i++, k++) H[k] = fn(g.x0 + i * g.cell, g.z0 + j * g.cell, H[k]);
+  };
+  const setRange = rangeLayer(g); // reads the surveyed heights, before the trough is cut through them
+  each(-10200, 900, -5400, 2400, basinSculpt);
+  setRange();
+  each(HORN.x - HORN.r1, HORN.x + HORN.r1, HORN.z - HORN.r1, HORN.z + HORN.r1, hornSculpt);
+  each(WALL.t0 * WALL_LX - 100, WALL.t1 * WALL_LX + 900, WALL.t1 * WALL_LZ - 200, WALL.t0 * WALL_LZ + 1000, wallSculpt);
 }
 export function setDem(d) {
   if (d && !d.sculpted) { sculptGrid(d.inner); sculptGrid(d.outer); d.sculpted = true; }
