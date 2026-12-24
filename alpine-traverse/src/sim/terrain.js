@@ -686,32 +686,121 @@ export function demWeight(x, z) {
   return sstep(0, DEM_BLEND, out);
 }
 
-// The data resolves 10 m. Closer than RELIEF_R the steep ground gets broken
-// rock relief so that nearby crags do not read as smooth cones.
-export const RELIEF_R = 700;
+// The data resolves 10 m and reads as smooth cones. Closer than RELIEF_R the
+// steep ground is broken into crags: planar facets on jittered lattices at
+// several scales, each scale fading out where the terrain mesh gets too
+// coarse to carry it. Everything is driven by the data's own slope.
+export const RELIEF_R = 5200;
 let _relief = 0;
 export const lastRelief = () => _relief; // 0..1: how much relief was applied
+
+// Facet size (m), distance where the scale ends, distance where it is at
+// full strength, amplitude. The mesh cell at distance d is about d / 256.
+const CRAG = [
+  [130, 5200, 4100, 0.55],
+  [58, 2600, 2000, 0.7],
+  [26, 1300, 1000, 0.8],
+  [11.5, 650, 500, 0.85],
+  [5, 320, 240, 0.85],
+];
+// Facets are made on demand and kept per scale in a table around the
+// origin: 8 numbers per lattice cell, NaN where not made yet.
+const _facets = CRAG.map((C, k) => {
+  const r = Math.ceil((C[1] + 15) / C[0]) + Math.ceil((3 + 7 * k) * 0.61) + 2;
+  return { r, dim: 2 * r + 1, f: null };
+});
+const _spare = new Float64Array(8);
+let _facetsDem = _spare; // the data the tables were made for (none yet)
+let _fa = _spare; // the table the last facetAt() answered from
+
+// Steepness that does not cancel on crests (so aretes and summits break up
+// too) and the fall line, uphill, at most unit length. out = [s, fx, fz].
+const _sf = [0, 0, 0];
+function slopeFall(x, z, e) {
+  const h0 = demHeight(x, z);
+  const hE = demHeight(x + e, z), hW = demHeight(x - e, z), hS = demHeight(x, z + e), hN = demHeight(x, z - e);
+  const s = Math.sqrt(((hE - h0) ** 2 + (hW - h0) ** 2 + (hS - h0) ** 2 + (hN - h0) ** 2) * 0.5) / e;
+  const gx = (hE - hW) / (2 * e), gz = (hS - hN) / (2 * e);
+  const q = 1 / Math.max(Math.hypot(gx, gz), 0.5 * s, 1e-6);
+  _sf[0] = s; _sf[1] = gx * q; _sf[2] = gz * q;
+  return _sf;
+}
+
+// One facet of scale k: a plane through a jittered lattice point, set out
+// along the fall line there. A third of the facets lie back as benches, the
+// rest stand steeper, and all of them tilt sideways.
+function facetAt(k, cx, cz) {
+  const F = _facets[k], i = cx + F.r, j = cz + F.r;
+  let o = 0;
+  if (i >= 0 && j >= 0 && i < F.dim && j < F.dim) {
+    _fa = F.f; o = (j * F.dim + i) * 8;
+    if (_fa[o] === _fa[o]) return o;
+  } else _fa = _spare;
+  const cell = CRAG[k][0], seed = 3 + 7 * k;
+  const px = cx + 0.1 + 0.8 * hash2(cx + seed, cz), pz = cz + 0.1 + 0.8 * hash2(cx, cz + 57 + seed);
+  const sf = slopeFall((px - seed * 0.37) * cell, (pz + seed * 0.61) * cell, Math.max(8, 0.25 * cell));
+  const sc = Math.min(sf[0], 1.6);
+  const r3 = hash2(cx - 17, cz + 5 * seed), r4 = hash2(cx + 3 * seed, cz - 29), r5 = hash2(cx + 11 * seed, cz + 43);
+  const c = _fa;
+  c[o] = px; c[o + 1] = pz; c[o + 2] = sf[1]; c[o + 3] = sf[2];
+  c[o + 4] = (r3 < 0.34 ? -0.25 - r3 : 0.08 + 0.3 * (r3 - 0.34)) * sc;
+  c[o + 5] = 0.4 * (2 * r4 - 1) * sc;
+  c[o + 6] = 0.25 * (r5 - 0.5) * sc;
+  // Seen in plan a steep face is foreshortened down the fall line: this
+  // squeezes the facet the same way, so it keeps its shape on the face.
+  c[o + 7] = Math.min(sf[0] * sf[0], 1);
+  return o;
+}
+
+// Height of scale k in cells: neighbouring facets meet across a narrow
+// blended crease.
+function cragFacets(k, x, z) {
+  const cell = CRAG[k][0], seed = 3 + 7 * k;
+  const gx = x / cell + seed * 0.37, gz = z / cell - seed * 0.61;
+  const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz;
+  let sw = 0, sh = 0, reach = 1.2;
+  for (let j = -1; j <= 1; j++) {
+    // Facet centres keep 0.1 cell clear of their cell's edges: skip the
+    // cells that are out of reach whatever their jitter.
+    const mz = j < 0 ? fz + 0.1 : j > 0 ? 1.1 - fz : 0;
+    for (let i = -1; i <= 1; i++) {
+      const mx = i < 0 ? fx + 0.1 : i > 0 ? 1.1 - fx : 0;
+      if (mx * mx + mz * mz >= 1.2) continue;
+      const o = facetAt(k, ix + i, iz + j), c = _fa;
+      const dx = gx - c[o], dz = gz - c[o + 1];
+      const a = dx * c[o + 2] + dz * c[o + 3], b = dz * c[o + 2] - dx * c[o + 3];
+      // No facet reaches a lattice cell that is not searched here, so the sum
+      // is continuous; the few points out of every facet's reach keep the data.
+      const d = dx * dx + dz * dz + c[o + 7] * a * a;
+      if (d >= 1.2) continue;
+      if (d < reach) reach = d;
+      const wgt = Math.exp(-7 * d) * (1 - d / 1.2) ** 2;
+      // A plane near the facet's own centre that levels off beyond it.
+      const ac = a < -0.5 ? -0.5 : a > 0.5 ? 0.5 : a, bc = b < -0.5 ? -0.5 : b > 0.5 ? 0.5 : b;
+      sh += wgt * (c[o + 6] + c[o + 4] * ac + c[o + 5] * bc);
+      sw += wgt;
+    }
+  }
+  return (sh / (sw + 1e-9)) * sstep(1.2, 0.85, reach);
+}
+
 function rockRelief(x, z, w) {
   _relief = 0;
   const d = Math.hypot(x, z + 15);
   if (d >= RELIEF_R) return 0;
-  const fade = sstep(RELIEF_R, RELIEF_R * 0.55, d) * w;
-  if (fade <= 0) return 0;
-  const e = 6;
-  const gx = (demHeight(x + e, z) - demHeight(x - e, z)) / (2 * e), gz = (demHeight(x, z + e) - demHeight(x, z - e)) / (2 * e);
-  const steep = sstep(0.85, 1.45, Math.hypot(gx, gz));
+  const steep = sstep(0.75, 1.45, slopeFall(x, z, 12)[0]) * w;
   if (steep <= 0) return 0;
-  _relief = fade * steep;
-  const r1 = ridged2(x / 31 + 4.1, z / 31 - 2.7, 4, 2.2, 0.5);
-  const r2 = ridged2(x / 9.5 - 7.3, z / 9.5 + 1.9, 3, 2.3, 0.5);
-  const d0 = 11 * (r1 - 0.5) + 3.2 * (r2 - 0.5);
-  // Bedded rock: flat treads and steep risers every few metres of height.
-  const h = demHeight(x, z) + d0;
-  const T = 13, dip = 0.21 * x + 0.12 * z + 5 * Math.sin(x * 0.031 + z * 0.017) + 3 * Math.sin(z * 0.043 - x * 0.012 + 1.7);
-  const q = (h + dip) / T, qi = Math.floor(q), f = q - qi;
-  const bh = (qi * 0.618034) % 1, a = 0.22 + 0.36 * (bh < 0 ? bh + 1 : bh);
-  const step = T * (qi + sstep(a, 0.96, f)) - dip - h;
-  return _relief * (d0 + 0.85 * step);
+  if (_facetsDem !== DEM) { _facetsDem = DEM; for (const F of _facets) F.f = new Float64Array(F.dim * F.dim * 8).fill(NaN); }
+  let h = 0, any = 0;
+  for (let k = 0; k < CRAG.length; k++) {
+    const C = CRAG[k];
+    if (d >= C[1]) break;
+    const f = sstep(C[1], C[2], d);
+    h += f * C[3] * C[0] * cragFacets(k, x, z);
+    if (f > any) any = f;
+  }
+  _relief = steep * any;
+  return steep * h;
 }
 
 // Height of the rendered terrain anywhere.
