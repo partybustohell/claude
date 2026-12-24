@@ -14,6 +14,7 @@ export const BODY = {
 };
 const REACH = BODY.upperArm + BODY.foreArm + BODY.grip;
 const AXE_TILT_MAX = 35 * DEG;
+const PICK_YAW = 32;   // the pick's heading left of the way the trunk faces, degrees
 const NECK_COMFORT = 70 * DEG;
 const SLIP_SLOPE = Math.tan(35 * DEG);
 const FRICTION = 0.42;
@@ -22,7 +23,7 @@ const FRICTION = 0.42;
 export const POSE = {
   PELVIS: 0, TYAW: 3, TPITCH: 4, TROLL: 5, HYAW: 6, HPITCH: 7, HROLL: 8, CAM: 9,
   FL: 12, FR: 18, TIP: 24, GRIP: 27, PICK: 30, LHAND: 33, FADE: 36, CROUCH: 37,
-  TENSE: 38, SWING: 39, SIZE: 40,
+  TENSE: 38, SWING: 39, HIP: 40, SIZE: 43,
 };
 
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -32,9 +33,40 @@ const smooth = (t) => t * t * (3 - 2 * t);
 // back rounds and the head sinks (STOOP_DROP). stoopOf is 0 upright and 1 looking straight
 // down; it fades when the head is turned aside, because looking over a shoulder is done
 // with the neck, not the back.
-export const STOOP_FWD = -0.27, STOOP_DROP = 0.16;
-export const stoopOf = (pitch, neckYaw = 0) => sstep(-58 * DEG, -76 * DEG, pitch) * sstep(75 * DEG, 35 * DEG, Math.abs(wrapPi(neckYaw)));
+export const STOOP_FWD = -0.27, STOOP_DROP = 0.05;
+const ST_A = -58, ST_B = -76;
+export const stoopOf = (pitch, neckYaw = 0) => sstep(ST_A * DEG, ST_B * DEG, pitch) * sstep(75 * DEG, 35 * DEG, Math.abs(wrapPi(neckYaw)));
 const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
+// The trunk as it is drawn runs from the hip centre to the neck. In a stoop the hips go back
+// HIP_BACK, as far as the legs allow; the right shoulder that reaches for the axe is the one on
+// that trunk. To reach an axe planted ahead the climber first brings the hips back under the
+// trunk (lunge, 0..1), and where that is not enough bends down to it (bow, 0..1: neck down and
+// forward, hips back and lower on bent knees).
+const HIP_BACK = 0.55;
+const LEG_MAX = (BODY.thigh + BODY.shin - 0.06) * 0.985;   // hip to the ankle point inside the boot shaft
+const ANKLE_UP = 0.16, ANKLE_BACK = 0.045;
+const BOW_DOWN = 0.30, BOW_BACK = 0.22, BOW_DROP = 0.12;   // m: neck down, hips back, hips down in a full bow
+const BOW_SHOULDER = 0.10;    // m the reaching shoulder comes forward in a full bow
+const BOW_CLEAR = 0.3;      // m the neck stays above the axe head
+const COMFORT = 0.9;      // of full reach: beyond this the body moves rather than the arm
+const PLANT_DEPTH = 0.18;   // m of shaft that goes into the snow
+export const START_PITCH = -65;   // the reference script's first look key must match
+// Up a steep bank the climber takes high steps from one kicked print to the next: full
+// length, leaning into the slope, each boot lifted high and round the standing leg, set in
+// slowly, with a breath between.
+const STEP_UP_MIN = 0.36;
+const CLIMB_A = 0.6, CLIMB_B = 0.9;       // slope along the heading where that begins and is complete
+const CLIMB_LEAN = 0.1, CLIMB_LIFT = 0.14, CLIMB_T = 0.2, CLIMB_REST = 0.18, SWING_OUT = 0.25;
+// Looking down (pitch between FAR_A and FAR_B, degrees) the axe goes in at arm's length ahead,
+// no higher than PLANT_HIGH above the shoulder, and takes PLANT_FAR_T to place; the hand then
+// settles toward the shoulder as weight comes on.
+const FAR_A = -26, FAR_B = -34, PLANT_HIGH = 0.3;
+const SETTLE_RATE = 2.2, PLANT_FAR_T = 0.42;
+const HOLD_NEAR = 0.9;      // of full reach: where the hand settles once the axe is in
+// Spike targets as (right, forward) of the pelvis, tried in order.
+const START_PLANTS = [[0.33, 0.60], [0.36, 0.56], [0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
+const FAR_PLANTS = [[0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.36, 0.56], [0.38, 0.48], [0.38, 0.40], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
+const NEAR_PLANTS = [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 
 export class Player {
   // `faded`: start black and fade in (after a fall or a restart). The first start opens
@@ -59,7 +91,7 @@ export class Player {
 
     this.torsoYaw = 0;
     this.headYaw = -14 * DEG;
-    this.headPitch = -60 * DEG;
+    this.headPitch = START_PITCH * DEG;
     this.px = (a.x + b.x) / 2; this.pz = (a.z + b.z) / 2;
     this.py = (a.y + b.y) / 2 + BODY.pelvisH;
     this.pvx = 0; this.pvz = 0; this.pvy = 0;
@@ -69,6 +101,7 @@ export class Player {
     this.fade = this.startFade;
     this.crouch = 0;
     this.reachDrop = 0;
+    this.lunge = 0; this.bow = 0; this.climb = 0;
     this.tense = 0;
     this.bob = 0; this.bobV = 0;
     this.breath = 0; this.exertion = 0.15;
@@ -81,14 +114,18 @@ export class Player {
     this.lhx = 0; this.lhy = 0; this.lhz = 0;
 
     // The axe starts planted in sunlit snow on the right, beside the track.
-    this.axe = { state: 'planted', t: 0, tip: [0, 0, 0], grip: [0, 0, 0], pick: [0, 0], latched: true, depth: 0.1, from: null, to: null, cool: 0, gv: [0, 0, 0] };
+    this.axe = { state: 'planted', t: 0, tip: [0, 0, 0], grip: [0, 0, 0], pick: [0, 0], latched: true, depth: PLANT_DEPTH, from: null, to: null, cool: 0, gv: [0, 0, 0], bowCap: 1, settle: 1 };
     this._frame();
     const tgt = this._choosePlant(true) || { x: this.px + 0.34, z: this.pz - 0.28 };
+    this.axe.bowCap = 0;
     const ty = I.surface(tgt.x, tgt.z);
     this.axe.tip = [tgt.x, ty - this.axe.depth, tgt.z];
     this.axe.grip = [tgt.x, ty - this.axe.depth + BODY.axeLen, tgt.z];
     this._setPick();
     I.stampHole(tgt.x, tgt.z, 0.015, this.axe.depth);
+    // Start already settled over the axe.
+    for (let k = 0; k < 60; k++) this._solveReach(0.1);
+    this._frame();
     this._solveGrip();
     // Left hand starts at its rest target (see update()).
     this.lhx = this.sLx - this.R[0] * 0.22 + this.F[0] * 0.075; this.lhy = this.sLy - 0.47; this.lhz = this.sLz - this.R[1] * 0.22 + this.F[1] * 0.075;
@@ -102,7 +139,7 @@ export class Player {
     const fx = -Math.sin(y), fz = -Math.cos(y), rx = Math.cos(y), rz = -Math.sin(y);
     // Forward lean: a little always, more when looking down or crouched.
     const look = clamp((-this.headPitch - 0.55) / 0.75, 0, 1);
-    this.lean = 0.05 + 0.27 * look + 0.45 * this.crouch + 0.6 * this.reachDrop;
+    this.lean = 0.05 + 0.27 * look + 0.45 * this.crouch + 0.6 * this.reachDrop + CLIMB_LEAN * this.climb;
     this.roll = clamp(this.reachDrop * 1.6, 0, 0.22) + this.sway * 0.0;
     const sp = Math.tan(this.lean), sr = Math.tan(this.roll);
     let ux = fx * sp + rx * sr, uy = 1, uz = fz * sp + rz * sr;
@@ -113,31 +150,105 @@ export class Player {
     const tl = Math.hypot(tx, ty, tz);
     tx /= tl; ty /= tl; tz /= tl;
     this.F = [fx, fz]; this.R = [rx, rz];
+    this.u0 = [ux, uy, uz];
+    this.stoop = stoopOf(this.headPitch, this.headYaw - this.torsoYaw);
+    // The unstooped shoulders: the left hand hangs from its one, and plants are judged from the right.
+    const s = BODY.spine, h = BODY.shoulderHalf;
+    this.s0x = this.px + ux * s + tx * h; this.s0y = this.py + uy * s + ty * h; this.s0z = this.pz + uz * s + tz * h;
+    this.sLx = this.px + ux * s - tx * h; this.sLy = this.py + uy * s - ty * h; this.sLz = this.pz + uz * s - tz * h;
+    // Ankle point of each boot (where the drawn shin ends).
+    const A = this._ank || (this._ank = [[0, 0, 0], [0, 0, 0]]);
+    for (let k = 0; k < 2; k++) {
+      const f = this.feet[k], cr = Math.cos(f.roll), sn = Math.sin(f.roll), cp = Math.cos(f.pitch), spt = Math.sin(f.pitch), cy = Math.cos(f.yaw), sy = Math.sin(f.yaw);
+      const x1 = -ANKLE_UP * sn, y1 = ANKLE_UP * cr;
+      const y2 = y1 * cp - ANKLE_BACK * spt, z2 = y1 * spt + ANKLE_BACK * cp;
+      A[k][0] = f.x + x1 * cy + z2 * sy; A[k][1] = f.y + y2; A[k][2] = f.z - x1 * sy + z2 * cy;
+    }
+    this._posture(this.lunge, this.bow);
+  }
+
+  // Neck, hip centre, trunk axes and right shoulder for a given lunge and bow.
+  _posture(lam, bw) {
+    const F = this.F, R = this.R, u0 = this.u0, st = this.stoop, NK = BODY.neckUp;
+    const sf = STOOP_FWD * st * (1 - lam), sd = STOOP_DROP * st * st + BOW_DOWN * bw;
+    const nx = this.px + u0[0] * NK + F[0] * sf, ny = this.py + u0[1] * NK - sd, nz = this.pz + u0[2] * NK + F[1] * sf;
+    const hb = HIP_BACK * st * (1 - lam) + BOW_BACK * bw;
+    let hx = this.px - F[0] * hb, hy = this.py - BOW_DROP * bw, hz = this.pz - F[1] * hb;
+    const A = this._ank;
+    for (let k = 0; k < 3; k++) for (let s = 0; s < 2; s++) {
+      const side = (s === 0 ? -1 : 1) * BODY.hipHalf;
+      const dx = hx + R[0] * side - A[s][0], dy = hy - A[s][1], dz = hz + R[1] * side - A[s][2];
+      const dl = Math.hypot(dx, dy, dz);
+      if (dl > LEG_MAX) { const q = (LEG_MAX - dl) / dl; hx += dx * q; hy += dy * q; hz += dz * q; }
+    }
+    let ux = nx - hx, uy = ny - hy, uz = nz - hz;
+    const ul = Math.hypot(ux, uy, uz), K = ul / NK;
+    ux /= ul; uy /= ul; uz /= ul;
+    const d = R[0] * ux + R[1] * uz;
+    let tx = R[0] - ux * d, ty = -uy * d, tz = R[1] - uz * d;
+    const tl = Math.hypot(tx, ty, tz);
+    tx /= tl; ty /= tl; tz /= tl;
+    this.neck = [nx, ny, nz]; this.hip = [hx, hy, hz];
     this.tUp = [ux, uy, uz]; this.tRight = [tx, ty, tz];
     this.tFwd = [uy * tz - uz * ty, uz * tx - ux * tz, ux * ty - uy * tx];
-    const s = BODY.spine, h = BODY.shoulderHalf;
-    this.sRx = this.px + ux * s + tx * h; this.sRy = this.py + uy * s + ty * h; this.sRz = this.pz + uz * s + tz * h;
-    this.sLx = this.px + ux * s - tx * h; this.sLy = this.py + uy * s - ty * h; this.sLz = this.pz + uz * s - tz * h;
+    const s = BODY.spine * K, h = BODY.shoulderHalf;
+    const g = BOW_SHOULDER * bw;
+    this.sRx = hx + ux * s + tx * h + F[0] * g; this.sRy = hy + uy * s + ty * h; this.sRz = hz + uz * s + tz * h + F[1] * g;
+  }
+
+  // How far the body has to come to the planted axe: smallest lunge, then smallest bow, that
+  // brings the shoulder within a comfortable reach of the head on an upright shaft.
+  _solveReach(dt) {
+    const A = this.axe;
+    let lamT = 0, bowT = 0;
+    const t = A.state === 'planted' ? A.tip : A.state === 'planting' ? A.to : null;
+    if (t && !this.slide && !this.fall) {
+      const gx = t[0], gy = t[1] + BODY.axeLen, gz = t[2], c = REACH * COMFORT;
+      const dist = (l, b) => { this._posture(l, b); return Math.hypot(this.sRx - gx, this.sRy - gy, this.sRz - gz); };
+      const d0 = dist(0, 0);
+      if (d0 > c) {
+        let dl = d0;
+        if (this.stoop > 0.02) {
+          const d1 = dist(1, 0);
+          if (d1 < d0 - 0.004) {
+            dl = d1;
+            if (d1 <= c) { let lo = 0, hi = 1; for (let k = 0; k < 9; k++) { const m = 0.5 * (lo + hi); if (dist(m, 0) > c) lo = m; else hi = m; } lamT = hi; dl = c; }
+            else lamT = 1;
+          }
+        }
+        // No lower than keeps the head clear above the axe's.
+        const cap = Math.min(A.bowCap, (this.py + this.u0[1] * BODY.neckUp - STOOP_DROP * this.stoop * this.stoop - gy - BOW_CLEAR) / BOW_DOWN);
+        if (dl > c && cap > 0.01) {
+          const db = dist(lamT, cap);
+          if (db < dl - 0.004) {
+            if (db <= c) { let lo = 0, hi = cap; for (let k = 0; k < 9; k++) { const m = 0.5 * (lo + hi); if (dist(lamT, m) > c) lo = m; else hi = m; } bowT = hi; }
+            else bowT = cap;
+          }
+        }
+      }
+    }
+    this.lunge += (lamT - this.lunge) * (1 - Math.exp(-(lamT > this.lunge ? 9 : 5) * dt));
+    this.bow += (bowT - this.bow) * (1 - Math.exp(-(bowT > this.bow ? 9 : 4.5) * dt));
+    this._posture(this.lunge, this.bow);
   }
   get sway() { return 0; }
 
   // ------------------------------------------------------------------- axe
 
   _setPick() {
-    const a = this.torsoYaw + 50 * DEG;
+    const a = this.torsoYaw + PICK_YAW * DEG;
     this.axe.pick = [-Math.sin(a), -Math.cos(a)];
   }
 
   // Closest grip point the planted axe allows for shoulder (sx, sy, sz).
-  _gripFor(sx, sy, sz, out) {
-    const t = this.axe.tip, L = BODY.axeLen;
+  _gripFor(sx, sy, sz, out, t = this.axe.tip, want = REACH * 0.95) {
+    const L = BODY.axeLen;
     let ax = sx - t[0], ay = sy - t[1], az = sz - t[2];
     const hl = Math.hypot(ax, az);
     let full = Math.atan2(hl, Math.max(ay, 0.01)) * 0.9;
     if (full > AXE_TILT_MAX) full = AXE_TILT_MAX;
     // Keep the shaft as upright as the arm allows: the smallest lean toward
     // the shoulder that brings the head within a comfortable reach.
-    const want = REACH * 0.95;
     const dist = (ang) => {
       const s = hl > 1e-6 ? Math.sin(ang) / hl : 0;
       return Math.hypot(sx - (t[0] + ax * s * L), sy - (t[1] + Math.cos(ang) * L), sz - (t[2] + az * s * L));
@@ -153,31 +264,46 @@ export class Player {
     return Math.hypot(sx - out[0], sy - out[1], sz - out[2]);
   }
 
+  // Driven in at arm's length the shaft stands upright; as weight comes onto it the head is
+  // drawn in toward the shoulder (settle, 0..1).
   _solveGrip() {
-    const d = this._gripFor(this.sRx, this.sRy, this.sRz, this.axe.grip);
+    const A = this.axe;
+    const d = this._gripFor(this.sRx, this.sRy, this.sRz, A.grip, A.tip, REACH * lerp(0.95, HOLD_NEAR, A.settle));
     this.gripDist = d;
     return d;
   }
 
-  // Reachable snow on the right for the spike. Returns {x, z} or null; sets
-  // this._rockHit when the only thing in reach is rock.
+  // Reachable snow on the right for the spike. Returns {x, z, far} or null; sets
+  // this._rockHit when the only thing in reach is rock. Looking down at the ground ahead the
+  // climber places the axe well out in front and comes up to it (far, 0..1, is how much of a
+  // bow that plant may ask of the body); looking up it goes in beside the hip without a bend.
   _choosePlant(initial = false) {
     const I = this.w.imprints, T = this.w.terrain;
-    const C = initial ? [[0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]] : [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
+    const far = initial ? 0 : sstep(FAR_A * DEG, FAR_B * DEG, this.headPitch) * sstep(-76 * DEG, -70 * DEG, this.headPitch);
+    const C = initial ? START_PLANTS : far > 0.5 ? FAR_PLANTS : NEAR_PLANTS;
+    const tip = this._tmpT || (this._tmpT = [0, 0, 0]), out = this._tmp3 || (this._tmp3 = [0, 0, 0]);
+    const keepL = this.lunge, keepB = this.bow;
     this._rockHit = false;
-    for (let i = 0; i < C.length; i++) {
+    let res = null;
+    for (let i = 0; i < C.length && !res; i++) {
       const x = this.px + this.R[0] * C[i][0] + this.F[0] * C[i][1];
       const z = this.pz + this.R[1] * C[i][0] + this.F[1] * C[i][1];
       if (!I.inside(x, z)) continue;
       if (T.rockAt(x, z) > 0.4) { this._rockHit = true; continue; }
       if (I.offset(x, z) < -0.07) continue; // inside the trench: no purchase for a cane
-      const gy = I.surface(x, z) - 0.1 + BODY.axeLen;
-      const sy = this.sRy - 0.14;
-      const d = Math.hypot(this.sRx - x, sy - gy, this.sRz - z);
-      if (d > REACH * 0.98 || gy > this.sRy + 0.05) continue;
-      return { x, z };
+      const sy = I.surface(x, z), gy = sy - PLANT_DEPTH + BODY.axeLen;
+      if (gy > this.s0y + (C[i][1] > 0.5 ? PLANT_HIGH : 0.05)) continue;   // up a bank the far plant goes in above the shoulder
+      tip[0] = x; tip[1] = sy - PLANT_DEPTH; tip[2] = z;
+      // Within reach as the body stands, or as it could come to it.
+      for (let k = 0; k < 4 && !res; k++) {
+        if (k > 0 && !(C[i][1] > 0.5)) break;
+        this._posture(k & 1 ? 1 : keepL, k & 2 ? far : keepB);
+        if (k === 0 ? Math.hypot(this.sRx - x, this.sRy - 0.14 - gy, this.sRz - z) <= REACH * 0.98
+          : this._gripFor(this.sRx, this.sRy, this.sRz, out, tip) <= REACH * 0.97) res = { x, z, far: C[i][1] > 0.5 ? far : 0 };
+      }
     }
-    return null;
+    this._posture(keepL, keepB);
+    return res;
   }
 
   _updateAxe(dt, inp, ev) {
@@ -187,6 +313,7 @@ export class Player {
     const want = inp.axe || A.latched;
 
     if (A.state === 'planted') {
+      A.settle += (1 - A.settle) * (1 - Math.exp(-SETTLE_RATE * dt));
       this._solveGrip();
       if (!want) { A.state = 'withdrawing'; A.t = 0; A.from = A.tip.slice(); ev.push({ type: 'axeWithdraw', x: A.tip[0], y: A.tip[1], z: A.tip[2] }); }
     } else if (A.state === 'withdrawing') {
@@ -203,16 +330,19 @@ export class Player {
       const to = A.to;
       // Lift and carry over the target, then drive the spike down.
       const k1 = smooth(clamp(t / 0.55, 0, 1)), k2 = clamp((t - 0.55) / 0.45, 0, 1);
-      const hoverY = to[1] + A.depth + 0.15;
+      const hoverY = to[1] + A.depth + (A.dur > 0.3 ? 0.05 : 0.15);   // a far plant is carried low
       A.tip[0] = lerp(A.from[0], to[0], k1); A.tip[2] = lerp(A.from[2], to[2], k1);
       A.tip[1] = lerp(lerp(A.from[1], hoverY, k1) + 0.05 * Math.sin(Math.PI * k1), to[1], k2 * k2);
-      const d = Math.hypot(A.grip[0] - A.tip[0], A.grip[1] - A.tip[1], A.grip[2] - A.tip[2]) || 1;
-      // Keep the shaft near vertical while placing.
-      const gx = lerp((A.grip[0] - A.tip[0]) / d, 0, 0.2), gz = lerp((A.grip[2] - A.tip[2]) / d, 0, 0.2);
-      const gy = Math.sqrt(Math.max(0.2, 1 - gx * gx - gz * gz));
-      A.grip[0] = A.tip[0] + gx * L; A.grip[1] = A.tip[1] + gy * L; A.grip[2] = A.tip[2] + gz * L;
+      // The shaft stays as upright as the arm allows while placing, and the axe is carried
+      // no further out than the arm reaches: the body comes forward before the spike does.
+      for (let k = 0; k < 3; k++) {
+        const over = this._gripFor(this.sRx, this.sRy, this.sRz, A.grip, A.tip, REACH * 0.95) - REACH * 0.96;
+        if (over <= 0 || k2 >= 1) break;
+        const hx = this.sRx - A.tip[0], hz = this.sRz - A.tip[2], hl = Math.hypot(hx, hz) || 1, pull = Math.min(hl, over * 1.15) * (1 - k2 * k2);
+        A.tip[0] += hx / hl * pull; A.tip[2] += hz / hl * pull;
+      }
       if (A.t >= 1) {
-        A.state = 'planted';
+        A.state = 'planted'; A.settle = 0;
         A.tip[0] = to[0]; A.tip[1] = to[1]; A.tip[2] = to[2];
         I.stampHole(to[0], to[2], 0.015, A.depth);
         this._solveGrip();
@@ -240,7 +370,8 @@ export class Player {
         const tgt = this.slide ? this._arrestTarget() : this._choosePlant();
         if (tgt) {
           const sy = I.surface(tgt.x, tgt.z);
-          A.state = 'planting'; A.t = 0; A.dur = this.slide ? 0.16 : 0.26; A.depth = 0.1;
+          A.state = 'planting'; A.t = 0; A.dur = this.slide ? 0.16 : tgt.far > 0.5 ? PLANT_FAR_T : 0.26; A.depth = this.slide ? 0.1 : PLANT_DEPTH;
+          A.bowCap = tgt.far || 0;
           A.from = A.tip.slice(); A.to = [tgt.x, sy - A.depth, tgt.z];
         } else {
           A.cool = 0.55;
@@ -251,7 +382,10 @@ export class Player {
     // Arm tension: how close the reach is to its limit.
     const tn = A.state === 'planted' ? clamp((this.gripDist - 0.86 * REACH) / (0.12 * REACH), 0, 1) : 0;
     this.tense += (tn - this.tense) * Math.min(1, dt * 12);
-    const need = A.state === 'planted' ? clamp(this.gripDist - 0.95 * REACH, -0.02, 0.03) : -0.03;
+    // An axe left beside or behind pulls the trunk down and over toward it; one out in front is
+    // reached by bowing (_solveReach).
+    const ahead = (A.tip[0] - this.px) * this.F[0] + (A.tip[2] - this.pz) * this.F[1];
+    const need = A.state === 'planted' && ahead < 0.45 ? clamp(this.gripDist - 0.95 * REACH, -0.02, 0.03) : -0.03;
     this.reachDrop = clamp(this.reachDrop + need * dt * 9, 0, 0.14);
   }
 
@@ -260,7 +394,10 @@ export class Player {
     const s = BODY.spine, h = BODY.shoulderHalf;
     const sx = px + this.R[0] * h, sz = pz + this.R[1] * h, sy = py + s - 0.14;
     const tmp = this._tmp3 || (this._tmp3 = [0, 0, 0]);
-    return this._gripFor(sx, sy, sz, tmp) <= REACH * 0.985;
+    if (this._gripFor(sx, sy, sz, tmp) <= REACH * 0.985) return true;
+    // Out of an upright body's reach, but walking up to an axe set out in front is always allowed.
+    const t = this.axe.tip;
+    return Math.hypot(sx - t[0], sz - t[2]) < Math.hypot(this.px + this.R[0] * h - t[0], this.pz + this.R[1] * h - t[2]) - 0.01;
   }
 
   _arrestTarget() {
@@ -285,7 +422,8 @@ export class Player {
       const gr = T.gradient(U.x, U.z, 0.25);
       const sd = gr[0] * dirx + gr[1] * dirz;
       let L = realign ? 0 : fwdness > 0.5 ? 0.42 : fwdness < -0.5 ? 0.26 : 0.23;
-      L *= clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1);
+      const steep = realign ? 0 : sstep(CLIMB_A, CLIMB_B, sd);
+      L *= lerp(clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1), 1, steep);
       let tx = U.x + dirx * L + R[0] * side * 0.13, tz = U.z + dirz * L + R[1] * side * 0.13;
       const lat = (tx - U.x) * R[0] + (tz - U.z) * R[1];
       if (side * lat < 0.09) { const fix = side * 0.09 - lat; tx += R[0] * fix; tz += R[1] * fix; }
@@ -319,6 +457,7 @@ export class Player {
           const ux = p.x - U.x, uz = p.z - U.z;
           if (ux * ux + uz * uz < 0.0289) return false;
           if ((ux * R[0] + uz * R[1]) * side < 0.03) return false;
+          if (steep > 0.5 && ux * dirx + uz * dirz < STEP_UP_MIN) return false;   // a full step up, not the next print
           return (p.x - foot.x) * dirx + (p.z - foot.z) * dirz > 0.05;
         });
       }
@@ -339,7 +478,7 @@ export class Player {
       }
       const rise = yT - U.y;
       const rockT = T.rockAt(tx, tz);
-      if (rise > 0.52 || rise < -1.2 || (rockT > 0.5 && rise > 0.34)) continue;
+      if (rise > 0.62 || rise < -1.2 || (rockT > 0.5 && rise > 0.34)) continue;
 
       // Arm reach with the axe planted: pause until the player lifts it.
       if (!realign && (this.axe.state === 'planted' || this.axe.state === 'planting')) {
@@ -366,9 +505,11 @@ export class Player {
         const sy = I.surface(lerp(from.x, tx, q), lerp(from.z, tz, q)) - lerp(from.y, yT, q);
         if (sy > maxS) maxS = sy;
       }
-      g.lift = clamp(Math.max(0.07, maxS + 0.06), 0.07, 0.42);
+      g.steep = steep;
+      g.lift = clamp(Math.max(0.07, maxS + 0.06) + CLIMB_LIFT * steep, 0.07, 0.42);
+      g.out = SWING_OUT * g.lift * side;
       g.phase = 'swing'; g.foot = s; g.t = 0;
-      g.dur = (0.5 + 0.1 * rng() + 0.06 * clamp(sd, 0, 1) + 0.2 * clamp(g.lift - 0.12, 0, 0.3)) * (realign ? 0.75 : 1);
+      g.dur = (0.5 + 0.1 * rng() + 0.06 * clamp(sd, 0, 1) + 0.2 * clamp(g.lift - 0.12, 0, 0.3) + CLIMB_T * steep) * (realign ? 0.75 : 1);
       g.from = from;
       g.to = { x: tx, y: yT, z: tz, yaw: yawT, pitch, roll };
       g.print = print; g.comp = comp; g.realign = realign; g.rock = rockT;
@@ -395,7 +536,7 @@ export class Player {
     this.exertion = Math.min(1, this.exertion + 0.035 + 0.1 * Math.max(0, to.y - g.from.y));
     g.last = s; g.phase = 'settle'; g.t = 0;
     g.settleDur = 0.15 + 0.1 * rng();
-    g.pause = rng() < 0.22 ? 0.1 + 0.22 * rng() : 0.015 + 0.07 * rng();
+    g.pause = (rng() < 0.22 ? 0.1 + 0.22 * rng() : 0.015 + 0.07 * rng()) + CLIMB_REST * (g.steep || 0);
 
     // Purchase: compacted prints hold; an uncompacted step on the steep lip slides.
     if (!g.print && g.comp < 0.5 && !onRock && !g.realign) {
@@ -532,8 +673,9 @@ export class Player {
       g.t += dt / g.dur;
       const t = clamp(g.t, 0, 1), e = smooth(t);
       const f = this.feet[g.foot], a = g.from, b = g.to;
-      f.x = lerp(a.x, b.x, e); f.z = lerp(a.z, b.z, e);
-      f.y = lerp(a.y, b.y, e) + g.lift * Math.pow(Math.sin(Math.PI * t), 0.9);
+      const arc = Math.sin(Math.PI * t), out = g.out * arc * arc;
+      f.x = lerp(a.x, b.x, e) + this.R[0] * out; f.z = lerp(a.z, b.z, e) + this.R[1] * out;
+      f.y = lerp(a.y, b.y, e) + g.lift * Math.pow(arc, 0.9);
       f.yaw = lerpAngle(a.yaw, b.yaw, e);
       // Heel leaves first; toe comes up before the boot is set down flat.
       f.pitch = lerp(a.pitch, b.pitch, e) - 0.34 * Math.sin(Math.PI * clamp(t * 1.7, 0, 1)) * (1 - t) + 0.1 * Math.sin(Math.PI * clamp((t - 0.45) * 1.8, 0, 1));
@@ -544,7 +686,7 @@ export class Player {
       if (g.phase === 'settle') { g.t += dt; if (g.t >= g.settleDur) g.phase = 'stand'; }
       if (g.phase === 'stand') {
         if (g.pause > 0) g.pause -= dt;
-        else if (moving && g.cool <= 0) {
+        else if (moving && g.cool <= 0 && !(this.axe.state === 'planting' && this.axe.dur > 0.3)) {   // no step while reaching out to place the axe
           const F = this.F, R = this.R;
           let dx = F[0] * inp.fwd + R[0] * inp.strafe, dz = F[1] * inp.fwd + R[1] * inp.strafe;
           const dl = Math.hypot(dx, dz);
@@ -589,6 +731,8 @@ export class Player {
       const o = this._o || (this._o = { x: 0, v: 0 });
       o.x = this.px; o.v = this.pvx; springStep(o, 'x', 'v', tx, 7.5, 1.0, dt); this.px = o.x; this.pvx = o.v;
       o.x = this.pz; o.v = this.pvz; springStep(o, 'x', 'v', tz, 7.5, 1.0, dt); this.pz = o.x; this.pvz = o.v;
+      const gp = this.w.terrain.gradient(this.px, this.pz, 0.3);
+      this.climb += (sstep(CLIMB_A, CLIMB_B, gp[0] * this.F[0] + gp[1] * this.F[1]) - this.climb) * (1 - Math.exp(-3 * dt));
       const hy = ty + BODY.pelvisH - 0.16 * spread * spread - this.reachDrop * 0.75 - this.crouch * 0.42;
       o.x = this.py; o.v = this.pvy; springStep(o, 'x', 'v', hy, 9, 0.9, dt); this.py = o.x; this.pvy = o.v;
       this.startY = ty;
@@ -609,6 +753,7 @@ export class Player {
       ev.push({ type: 'complete' });
     }
     this._frame();
+    this._solveReach(dt);
     if (this.axe.state === 'planted') this._solveGrip();
     // Left arm hangs plumb from the shoulder, held a little out from the hip for balance,
     // and swings against the stride: looking down, the hand shows at the frame edge only
@@ -632,18 +777,17 @@ export class Player {
     p[P.HPITCH] = this.headPitch + 0.0028 * amp * Math.sin(this.breath + 0.6) + this.bob * 0.25;
     const slideRoll = this.slide ? this.crouch * 0.12 : 0;
     p[P.HROLL] = this.roll * 0.35 + slideRoll - clamp((this.pvx * this.R[0] + this.pvz * this.R[1]) * 0.03, -0.012, 0.012);
-    // Camera: neck pivot plus an offset that swings forward as the head tips down.
-    const nx = this.px + this.tUp[0] * BODY.neckUp, ny = this.py + this.tUp[1] * BODY.neckUp, nz = this.pz + this.tUp[2] * BODY.neckUp;
+    // Camera: neck pivot (which carries the stoop and the bow) plus an offset that swings
+    // forward as the head tips down.
+    const nx = this.neck[0], ny = this.neck[1], nz = this.neck[2];
     const cy = Math.cos(this.headYaw), sy = Math.sin(this.headYaw), cp = Math.cos(this.headPitch), sp = Math.sin(this.headPitch);
     // Head-local offset (0, camUp, -camFwd) rotated by pitch then yaw.
     const oy = BODY.camUp * cp + BODY.camFwd * sp;
     const oz = BODY.camUp * sp - BODY.camFwd * cp;
-    // The stoop (see STOOP_FWD): back along the trunk's heading, and down. View only;
-    // reach is solved from the hips.
-    const stoop = stoopOf(this.headPitch, this.headYaw - this.torsoYaw);
-    p[P.CAM] = nx + sy * oz + this.F[0] * STOOP_FWD * stoop;
-    p[P.CAM + 1] = ny + oy - STOOP_DROP * stoop * stoop + this.bob + 0.0035 * amp * br;
-    p[P.CAM + 2] = nz + cy * oz + this.F[1] * STOOP_FWD * stoop;
+    p[P.CAM] = nx + sy * oz;
+    p[P.CAM + 1] = ny + oy + this.bob + 0.0035 * amp * br;
+    p[P.CAM + 2] = nz + cy * oz;
+    p[P.HIP] = this.hip[0]; p[P.HIP + 1] = this.hip[1]; p[P.HIP + 2] = this.hip[2];
     for (let s = 0; s < 2; s++) {
       const f = this.feet[s], o = s === 0 ? P.FL : P.FR;
       p[o] = f.x; p[o + 1] = f.y; p[o + 2] = f.z; p[o + 3] = f.yaw; p[o + 4] = f.pitch; p[o + 5] = f.roll;
