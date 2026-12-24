@@ -37,8 +37,11 @@ export const stoopOf = (pitch, neckYaw = 0) => sstep(-58 * DEG, -76 * DEG, pitch
 const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
 
 export class Player {
-  constructor(world) {
+  // `faded`: start black and fade in (after a fall or a restart). The first start opens
+  // directly on the picture.
+  constructor(world, faded = false) {
     this.w = world;
+    this.startFade = faded ? 1 : 0;
     this.pose = new Float64Array(POSE.SIZE);
     this.reset();
   }
@@ -63,7 +66,7 @@ export class Player {
     this.g = { phase: 'stand', foot: -1, t: 0, dur: 0.55, from: null, to: null, lift: 0.08, settleDur: 0.2, pause: 0, last: 1, cool: 0 };
     this.slide = null;
     this.fall = null;
-    this.fade = 1; // fade in from black
+    this.fade = this.startFade;
     this.crouch = 0;
     this.reachDrop = 0;
     this.tense = 0;
@@ -87,7 +90,8 @@ export class Player {
     this._setPick();
     I.stampHole(tgt.x, tgt.z, 0.015, this.axe.depth);
     this._solveGrip();
-    this.lhx = this.sLx; this.lhy = this.sLy - 0.58; this.lhz = this.sLz;
+    // Left hand starts at its rest target (see update()).
+    this.lhx = this.sLx - this.R[0] * 0.22 + this.F[0] * 0.075; this.lhy = this.sLy - 0.47; this.lhz = this.sLz - this.R[1] * 0.22 + this.F[1] * 0.075;
     this._writePose();
   }
 

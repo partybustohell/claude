@@ -18,11 +18,11 @@ export class World {
     this.reset();
   }
 
-  reset() {
+  reset(faded = false) {
     this.rng = makeRng(this.seed);
     this.imprints = new ImprintField(this.terrain);
     this.imprints.buildTrack(77);
-    this.player = new Player(this);
+    this.player = new Player(this, faded);
     this.tick = 0;
     this.time = 0;
     this.resets++;
@@ -38,7 +38,7 @@ export class World {
     this.tick++;
     this.time = this.tick * TICK;
     for (let i = 0; i < ev.length; i++) {
-      if (ev[i].type === 'reset') { this.reset(); ev.push({ type: 'didReset' }); break; }
+      if (ev[i].type === 'reset') { this.reset(true); ev.push({ type: 'didReset' }); break; }
     }
   }
 
