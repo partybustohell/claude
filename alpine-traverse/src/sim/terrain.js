@@ -33,9 +33,20 @@ export const ROUTE = {
   trackEndZ: -26.0,
 };
 
-// Bedding of the rock: strata thickness and dip. Mirrored in the rock shader.
-export const BED = { t: 0.36, dz: 0.07, dx: 0.045, wa: 0.05, wx: 0.9, wz: 0.6 };
+// Bedding of the rock, mirrored in the rock shader (glsl.js). With
+// q = (y + bedDip) / t, the bed planes are where bedWarp(q) is an integer, so
+// beds vary in thickness. Each bed is cut into bricks by two sets of joints:
+// set 0 across x, set 1 across z. Joint n of bed j lies at w * (n + jj0 sin(jj1
+// n + jj2 j + jj3 set)) with spacing w = ja0 + ja1 sin(ja2 j + ja3) (jb for
+// set 1). sh is the slope of the sun's ground direction, dz/dx.
+export const BED = {
+  t: 0.40, dz: 0.07, dx: 0.045, wa: 0.05, wx: 0.9, wz: 0.6,
+  a1: 0.2, f1: 1.7, a2: 0.1, f2: 3.7,
+  ja: [0.80, 0.30, 2.39, 0.5], jb: [1.05, 0.40, 1.93, 2.1], jj: [0.3, 2.4, 1.7, 0.9],
+  sh: SUN[2] / SUN[0], wm: 1.15, mx: 0.90, // master joints run through all beds: spacing, and x of the first
+};
 export const bedDip = (x, z) => BED.dz * z + BED.dx * x + BED.wa * Math.sin(BED.wx * x + BED.wz * z);
+export const bedWarp = (q) => q + BED.a1 * Math.sin(BED.f1 * q) + BED.a2 * Math.sin(BED.f2 * q + 1);
 
 // ---------------------------------------------------------------- route lines
 
@@ -270,48 +281,182 @@ function snowForms(x, z, ut) {
 }
 
 // ------------------------------------------------------------------ rock
+//
+// Both rocks are height fields on the 4 cm lattice, so nothing can overhang.
+// Their broken look comes from stepped geometry: the buttress is a stack of
+// beds, every bed a row of bricks set back by its own amount, with snow
+// wedged on the treads; the outcrop is a cluster of tilted slabs standing on
+// edge. The rock value written next to the height is 1 on bare rock and
+// ROCK_SNOW where snow lies on rock (still rock for the axe and the boots).
 
-// The footprint is sheared along the sun's ground direction so the shadow of
-// its far end crosses the track as one clean line (the film's shadow boundary).
-export const BUTTRESS = { cx: 4.85, cz: -3.25, a: 4.0, b: 1.7, h: 6.5, x0: 0.85 };
-const SHEAR = SUN[2] / SUN[0];
+const ROCK_SNOW = 0.7;
 
-function buttressRaw(x, z) {
-  const dx = Math.abs(x - BUTTRESS.cx) / BUTTRESS.a;
-  const dz = Math.abs(z - SHEAR * (x - BUTTRESS.x0) - BUTTRESS.cz) / BUTTRESS.b;
-  if (dx > 1.35 || dz > 1.35) return 0;
-  let r = Math.pow(dx ** 10 + dz ** 10, 0.1);
-  r += 0.012 * noise2(x * 0.7 + 3.1, z * 0.7 - 1.2) + 0.008 * noise2(x * 2.3, z * 2.3 + 5.0);
-  // A steep lower wall, then the face leans back.
-  const t = 0.42 * sstep(1.0, 0.925, r) + 0.58 * sstep(0.94, 0.45, r);
-  return BUTTRESS.h * t * (0.9 + 0.14 * noise2(x * 0.45 + 9.0, z * 0.45));
+// Dip-free height of bed plane j, for j = BED_J0 .. BED_J0 + BED_N.
+const BED_J0 = -12, BED_N = 46;
+const BEDY = new Float64Array(BED_N + 1);
+for (let i = 0; i <= BED_N; i++) {
+  let lo = BED_J0 + i - 0.4, hi = BED_J0 + i + 0.4;
+  for (let k = 0; k < 48; k++) { const m = 0.5 * (lo + hi); if (bedWarp(m) < BED_J0 + i) lo = m; else hi = m; }
+  BEDY[i] = BED.t * 0.5 * (lo + hi);
+}
+const jointW = (j, set) => (set ? BED.jb[0] + BED.jb[1] * Math.sin(BED.jb[2] * j + BED.jb[3]) : BED.ja[0] + BED.ja[1] * Math.sin(BED.ja[2] * j + BED.ja[3]));
+const jointAt = (n, j, set) => n + BED.jj[0] * Math.sin(BED.jj[1] * n + BED.jj[2] * j + BED.jj[3] * set);
+function jointCell(g, j, set) {
+  let n = Math.floor(g);
+  if (g < jointAt(n, j, set)) n--; else if (g >= jointAt(n + 1, j, set)) n++;
+  return n;
 }
 
+// The buttress stands beside the first part of the route. All its faces run
+// along the lattice: the left face (x = xl) at arm's length from the track,
+// and front/back faces (toward -z / +z) that step back brick by brick so that
+// the front-right corners of the bricks lie on one line along the sun's ground
+// direction (z = zf + sh (x - x0)), the back-left corners on another. The
+// shadow of the front therefore crosses the track as one clean line (the
+// film's shadow boundary), and nothing of the rock can shade the start.
+export const BUTTRESS = { cx: 4.85, cz: -3.25, a: 4.0, b: 1.7, h: 6.5, x0: 0.85, xl: BED.mx, xr: 8.85, zf: -4.84, zb: -1.55, top: 7.4 };
+
+const RISER = 0.045; // width of a riser on the lattice
+// Setback of every bed of the face toward the track: some beds stand flush on
+// the one below (never more than two in a row), the others leave a ledge one
+// to five cells wide.
+const BED_SET = new Float64Array(BED_N + 1);
+for (let i = 0, s = 0, flush = 0; i <= BED_N; i++) {
+  const j = BED_J0 + i, r = hash2(j, 71);
+  let d = j < 2 ? 0 : r < 0.42 ? 0 : r < 0.8 ? 0.05 + 0.1 * (r - 0.42) : 0.10 + 0.5 * (r - 0.8);
+  if (d > 0) flush = 0; else if (j >= 2 && ++flush > 2) { d = 0.05 + 0.1 * r; flush = 0; }
+  BED_SET[i] = s += d;
+}
+// Setback of a bed whose top is `rel` above the snow at the foot of a face: a
+// wall that leans back a little up to `wall`, stepping back faster above it.
+const lean = (rel, wall, k0, k1) => k0 * clamp(rel, 0, wall) + (rel > wall ? k1 * (rel - wall) : 0);
+// Setback of one brick: most of it belongs to the whole bed (a ledge that runs
+// along the face), the rest to the brick (flush, set back, or missing).
+// Bricks at and below the snow sit on the base line.
+function brickOff(rBed, rBrick, rel) {
+  if (rel < 0.1) return 0;
+  return (rBed < 0.35 || rBed >= 1 ? 0 : 0.30 * (rBed - 0.35)) + (rBrick < 0.62 ? 0 : rBrick < 0.92 ? 0.4 * (rBrick - 0.62) : 0.12 + 2.6 * (rBrick - 0.92));
+}
+
+let _lodged = 0; // 1 when the last rock top returned is snow lying on the rock
+
+// How far (x, z) lies inside the outline of the buttress's lowest beds
+// (negative outside). Master joints run through all beds and carry the steps
+// of the front and the back; the faces of this point's step are left in _zF
+// and _zB. The lowest beds stand 0.17 proud behind (see sB below).
+let _zF = 0, _zB = 0;
+function buttressOutline(x, z) {
+  const B = BUTTRESS;
+  const cM = jointCell((x - BED.mx) / BED.wm, 50, 0);
+  const xm0 = BED.mx + BED.wm * jointAt(cM, 50, 0), xm1 = BED.mx + BED.wm * jointAt(cM + 1, 50, 0);
+  _zF = B.zf + BED.sh * (xm1 - B.x0);
+  _zB = B.zb + BED.sh * (xm0 - B.x0) + 0.32 * sstep(3.4, 2.2, xm0);
+  return Math.min(x - B.xl, B.xr - x, z - _zF, _zB + 0.17 - z);
+}
+
+function buttressTop(x, z, h) {
+  const B = BUTTRESS;
+  _lodged = 0;
+  if (x < B.xl - 0.1 || x > B.xr + 0.1) return -1e9;
+  const zs = z - BED.sh * (x - B.x0);
+  if (zs < B.zf - 0.7 || zs > B.zb + 1.2) return -1e9;
+  const m0 = buttressOutline(x, z), zF = _zF, zB = _zB;
+  if (m0 < -0.1) return -1e9;
+  const baseF = crestY(zF) + 0.36, baseB = crestY(zB) + 0.36;
+  // Beds far below the snow all reach this outline: start just under the snow.
+  let jLo = -9;
+  if (m0 > 0.3) {
+    jLo = Math.max(jLo, Math.floor((h + bedDip(x, z) - 0.9) / BED.t) - 2);
+    while (jLo > -9 && BEDY[jLo + 1 - BED_J0] > h + bedDip(x, z) - 0.9) jLo--;
+  }
+  const capY = B.top - 1.3 * hash2(Math.floor(x / 1.7 + 0.3), Math.floor(z / 1.1) + 40);
+  let y = BEDY[jLo - BED_J0], mc = 1e9, snowY = -1e9;
+  for (let j = jLo; j < BED_J0 + BED_N; j++) {
+    const y0 = BEDY[j - BED_J0], y1 = BEDY[j + 1 - BED_J0];
+    const wA = jointW(j, 0), wB = jointW(j, 1);
+    const cA = jointCell(x / wA, j, 0), cB = jointCell(z / wB, j, 1);
+    const zc = 0.5 * wB * (jointAt(cB, j, 1) + jointAt(cB + 1, j, 1));
+    // Height of this bed above the snow at the foot of each face.
+    const relL = y1 - (crestY(zc) + 0.36), relF = y1 - baseF, relB = y1 - baseB;
+    // The lowest beds form a plinth behind. The front stays plane and steep
+    // for the shadow line.
+    const sL = BED_SET[j - BED_J0] + (relL > 2.6 ? 0.4 * (relL - 2.6) : 0) + brickOff(1, hash2(cB + 131, j * 17 + 5), relL);
+    const sR = lean(relL, 2.6, 0.12, 0.5) + brickOff(hash2(j, 3), hash2(cB + 523, j * 17 + 3), relL);
+    const sF = lean(relF, 2.6, 0.04, 0.19) + (relF < 2.6 ? 0.35 : 1) * brickOff(hash2(j, 9), hash2(cA + 257, j * 17 + 9), relF);
+    const sB = lean(relB, 1.2, 0.10, 0.19) + brickOff(hash2(j, 11), hash2(cA + 389, j * 17 + 11), relB) - 0.17 * sstep(0.9, 0.2, relB);
+    let marg = Math.min(x - B.xl - sL, B.xr - x - sR, z - zF - sF, zB - z - sB);
+    // Skyline: blocks of the top beds are missing here and there.
+    const capped = y1 > capY;
+    if (capped) marg = -1;
+    if (marg < RISER && snowY < -1e8) {
+      // First bed that does not cover this point: we are on the tread of the
+      // bed below, or on this bed's riser. Snow lodges against the riser and
+      // thins out toward the lip of the tread.
+      const r = hash2(cA * 3 + cB * 7 + 11, j * 5 + 1);
+      let d;
+      if (capped) d = (0.05 + 0.08 * hash2(cA + 9, cB + j)) * clamp(mc / 0.14, 0, 1) * sstep(0.2, 0.5, r + 0.25);
+      else {
+        const amt = sstep(0.3, 0.7, r) * Math.min(0.04 + 0.09 * hash2(cB * 5 + 3, cA + j * 3), 0.6 * (y1 - y0));
+        d = amt * clamp(1 + Math.min(marg, 0) / (0.09 + 0.7 * amt), 0, 1) * clamp((mc - 0.03) / 0.08, 0, 1);
+      }
+      snowY = y0 + d;
+    }
+    if (marg < mc) mc = marg;
+    if (mc <= 0) break;
+    y += (mc >= RISER ? 1 : mc / RISER) * (y1 - y0);
+  }
+  if (snowY > y + 0.012) { _lodged = sstep(0.012, 0.03, snowY - y); y = snowY; }
+  return y - bedDip(x, z);
+}
+
+// The outcrop on the crest: a low massif of thick slabs standing on edge,
+// striking diagonally across the crest so that their broad faces turn away
+// from the sun and only their ends and edges are lit. Each is a rotated box
+// under two tilted planes (a corner broken off). The slabs on the flank stand
+// lower than those on the crest, so the massif follows the ground.
 const OUTCROP = (() => {
   const rng = makeRng(4242);
   const cz = ROUTE.outcropZ;
   const cx = crestX(cz) - 0.62;
   const blocks = [];
-  for (let i = 0; i < 24; i++) {
-    const ang = rng() * Math.PI * 2;
-    const rad = Math.sqrt(rng());
-    const yaw = rng.range(-0.9, 0.9);
+  const add = (x, z, yaw, ha, hb, h, ta, tb) => {
+    const k = rng.range(0, Math.PI * 2), ks = rng.range(0.5, 1.5);
+    // Foot of the block: between the level of the crest and the snow under it.
+    const snow = crestY(z) + profile(x - crestX(z), z, x - trackX(z));
+    const y0 = lerp(crestY(cz) + 0.12, snow, 0.72);
     blocks.push({
-      x: cx + Math.cos(ang) * rad * 0.52 - 0.12,
-      z: cz + Math.sin(ang) * rad * 1.3,
-      c: Math.cos(yaw), s: Math.sin(yaw),
-      ha: rng.range(0.15, 0.33), hb: rng.range(0.2, 0.46),
-      h: rng.range(0.4, 1.35) * (1 - 0.55 * rad * rad),
-      ta: rng.range(-0.35, 0.35), tb: rng.range(-0.3, 0.3),
+      x, z, c: Math.cos(yaw), s: Math.sin(yaw), ha, hb, y0, h, ta, tb,
+      ca: Math.cos(k) * ks, cb: Math.sin(k) * ks, ch: h + rng.range(0.02, 0.16),
+      // side slopes: one broad face nearly vertical, the other leaning
+      s0: rng.range(4.5, 7), s1: rng.range(2.0, 3.2), s2: rng.range(3.5, 6),
+      lh: rng.range(0.26, 0.44), l0: rng(), // height and phase of the ledges of the leaning face
+      cap: rng() < 0.5 && Math.abs(ta) + Math.abs(tb) < 0.6 ? rng.range(0.04, 0.09) : 0,
+      r2: (Math.hypot(ha, hb) + 0.07) ** 2, // reach, with the neighbouring lattice points
     });
+  };
+  // main slabs
+  for (let i = 0; i < 9; i++) {
+    const t = (i + rng.range(-0.3, 0.3)) / 8 - 0.5; // along the strike
+    const yaw = -0.85 + rng.range(-0.35, 0.35);
+    const px = cx - 0.42 + t * 1.9 + rng.range(-0.2, 0.2);
+    const pz = cz + t * 1.1 + rng.range(-0.45, 0.45);
+    const big = 1 - 1.8 * t * t;
+    add(px, pz, yaw, rng.range(0.2, 0.4), rng.range(0.35, 0.7), rng.range(0.42, 0.78) * big + 0.15, rng.range(-0.4, 0.4), rng.range(-0.6, 0.6));
+  }
+  // teeth on top of them and broken blocks around their feet
+  for (let i = 0; i < 18; i++) {
+    const ang = rng() * Math.PI * 2, rad = (i < 9 ? 0.1 : 0.4) + 0.6 * Math.sqrt(rng());
+    const top = i < 9 ? 0.36 : 0;
+    add(cx - 0.42 + Math.cos(ang) * rad * 1.15, cz + Math.sin(ang) * rad * 1.0, rng.range(-1.6, -0.6), rng.range(0.08, 0.16), rng.range(0.12, 0.3), top + rng.range(0.18, 0.42), rng.range(-0.6, 0.6), rng.range(-0.8, 0.8));
   }
   return { cx, cz, blocks };
 })();
 export const OUTCROP_CENTER = { x: OUTCROP.cx, z: OUTCROP.cz };
 
+// Top of the outcrop's rock at one point, or far below where no slab stands.
 function outcropRaw(x, z) {
-  if (Math.abs(z - OUTCROP.cz) > 2.6 || Math.abs(x - OUTCROP.cx) > 1.7) return 0;
-  let best = 0;
+  _lodged = 0;
+  let best = -1e9, cap = 0, led = 0;
   const B = OUTCROP.blocks;
   for (let i = 0; i < B.length; i++) {
     const b = B[i];
@@ -320,19 +465,92 @@ function outcropRaw(x, z) {
     const c = -b.s * dx + b.c * dz;
     const ea = b.ha - Math.abs(a), eb = b.hb - Math.abs(c);
     if (ea <= 0 || eb <= 0) continue;
-    const v = Math.min(b.h + b.ta * a + b.tb * c, Math.min(ea, eb) * 5.5 + 0.04);
-    if (v > best) best = v;
+    const top = Math.min(b.h + b.ta * a + b.tb * c, b.ch + b.ca * a + b.cb * c);
+    // The face toward the approach leans and is broken into ledges: risers
+    // two and a half times as steep, treads level, snow lying on the treads.
+    let sa = ea * b.s0, tread = 0;
+    if (a < 0) {
+      const f = ea * b.s1 / b.lh + b.l0, i = Math.floor(f);
+      sa = Math.max(0, i + Math.min(1, (f - i) * 2.5) - b.l0) * b.lh;
+      tread = i >= 1 ? sstep(0.45, 0.6, f - i) : 0;
+    }
+    const sb = eb * b.s2;
+    const side = Math.min(sa, sb) - 0.05;
+    const v = b.y0 + Math.min(top, side);
+    if (v > best) {
+      best = v;
+      cap = side > top + 0.05 ? b.cap * clamp((side - top) / 0.5, 0, 1) : 0;
+      led = sa < sb && side < top ? tread : 0;
+    }
   }
+  if (cap > 0.012) { best += cap; _lodged = sstep(0.012, 0.03, cap); }
+  else if (led > 0) { best += 0.03 * led; _lodged = led; }
   return best;
 }
 
-function terrace(y, x, z) {
-  const dip = bedDip(x, z);
-  let q = (y + dip) / BED.t;
-  q += 0.3 * Math.sin(q * 1.7);
-  const f = q - Math.floor(q);
-  const qt = Math.floor(q) + sstep(0.5, 0.95, f);
-  return (qt - 0.3 * Math.sin(qt * 1.7)) * BED.t - dip;
+// Top of the rock at (x, z) where it stands above the snow surface h, or far
+// below; _lodged as above. The slabs cross the lattice diagonally, so their
+// height is averaged over the lattice cell (a 3 x 3 tent): sampled at points,
+// every steep face would come out as a row of teeth.
+function outcropTop(x, z, h) {
+  if (Math.abs(z - OUTCROP.cz) > 2.4 || Math.abs(x - OUTCROP.cx + 0.5) > 2.2) return -1e9;
+  // The rock stops at the left rim of the track.
+  const fade = sstep(-0.3, -0.52, x - trackX(z));
+  if (fade <= 0) return -1e9;
+  let near = false;
+  for (let i = 0, B = OUTCROP.blocks; i < B.length && !near; i++) near = (x - B[i].x) ** 2 + (z - B[i].z) ** 2 < B[i].r2;
+  if (!near) return -1e9;
+  const o0 = outcropRaw(x, z), lodged = o0 > h ? _lodged : 0, e = 0.5 * NEAR.cell;
+  let o = 4 * Math.max(o0, h);
+  for (let k = 0; k < 9; k++) {
+    if (k === 4) continue;
+    const i = (k % 3) - 1, j = ((k / 3) | 0) - 1;
+    o += (i && j ? 1 : 2) * Math.max(outcropRaw(x + i * e, z + j * e), h);
+  }
+  o /= 16;
+  _lodged = lodged;
+  return o > h + 1e-4 ? h + (o - h) * fade : -1e7;
+}
+
+// Rock rising out of the snow surface h. Returns the new surface height and
+// leaves the rock value of the point in _rock.
+function rockOver(x, z, h) {
+  let top;
+  if (z > -6.5) {
+    top = buttressTop;
+    // Wind scoop along the foot of the face toward the track. The snow must
+    // not lean against the rock at the height of the bank: the shadow pass
+    // draws only faces turned away from the sun, so the bank is shaded by the
+    // rock only where the sun's rays reach that face through the air.
+    const B = BUTTRESS;
+    const sc = sstep(B.xl - 0.31, B.xl - 0.17, x) * sstep(B.xl + 0.45, B.xl + 0.2, x) * sstep(B.zf + 0.2, B.zf + 0.45, z) * sstep(-1.0, -1.3, z);
+    if (sc > 0) h -= 0.2 * sc;
+  } else if (Math.abs(z - OUTCROP.cz) < 3.3) {
+    top = outcropTop;
+    // Snow packed around the outcrop, up to the left rim of the track: a
+    // mound under it, a hump on the crest in front of it (seen from the
+    // approach it hides the foot of the rock) and a bank against its flank.
+    const rim = sstep(-0.3, -0.52, x - trackX(z));
+    if (rim > 0) {
+      const dx = x - OUTCROP.cx, dz = z - OUTCROP.cz;
+      const ex = (dx + 0.3) / 1.15, ez = dz / 1.75;
+      h += rim * (0.26 * Math.exp(-1.6 * (ex * ex + ez * ez)) + 0.2 * Math.exp(-(((dx + 0.45) / 0.75) ** 2) - ((dz - 1.25) / 0.7) ** 2)
+        + 0.65 * Math.exp(-(((dx + 1.6) / 0.8) ** 2) - ((dz - 0.5) / 1.3) ** 2));
+    }
+  } else return h;
+  const y = top(x, z, h);
+  if (y > h + 0.02) {
+    const m = sstep(0.02, 0.09, y - h);
+    _rock = m * lerp(1, ROCK_SNOW, _lodged);
+    return lerp(h, y, m);
+  }
+  if (y > -1e8) {
+    // Foot of a wall. A lattice cell that climbs a face must be rock from its
+    // lower edge, or the interpolated rock value would paint snow up the face.
+    const e = NEAR.cell;
+    if (Math.max(top(x - e, z, h), top(x + e, z, h), top(x, z - e, h), top(x, z + e, h), top(x - e, z - e, h), top(x + e, z - e, h), top(x - e, z + e, h), top(x + e, z + e, h)) > h + 0.12) _rock = 1;
+  }
+  return h;
 }
 
 // Wind-worked surface relief, faded out away from the route corridor so the
@@ -353,19 +571,7 @@ export function localHeight(x, z) {
   const u = (x - crestX(z)) * crestCos(z);
   let h = crestY(z) + profile(u, z, x - trackX(z));
   _rock = 0;
-  const b = buttressRaw(x, z);
-  // The rock stops at the left rim of the track.
-  let o = outcropRaw(x, z);
-  if (o > 0) o *= sstep(-0.3, -0.52, x - trackX(z));
-  if (b > 0.0 || o > 0.0) {
-    const rb = sstep(0.1, 0.3, b);
-    const ro = sstep(0.01, 0.05, o);
-    let hr = h + b + o * (0.85 + 0.3 * noise2(x * 3.1, z * 3.1)) + ro * 0.06 * noise2(x * 9, z * 9);
-    const rr = Math.max(rb, ro * 0.8);
-    if (rr > 0) hr = lerp(hr, terrace(hr, x, z), rr);
-    h = hr;
-    _rock = Math.max(rb, ro);
-  }
+  h = rockOver(x, z, h); // buttress and outcrop; sets _rock
   if (_rock < 1) h += (1 - _rock) * (snowRelief(x, z) + snowForms(x, z, x - trackX(z)));
   return h;
 }
@@ -420,32 +626,121 @@ export function demWeight(x, z) {
   return sstep(0, DEM_BLEND, out);
 }
 
-// The data resolves 10 m. Closer than RELIEF_R the steep ground gets broken
-// rock relief so that nearby crags do not read as smooth cones.
-export const RELIEF_R = 700;
+// The data resolves 10 m and reads as smooth cones. Closer than RELIEF_R the
+// steep ground is broken into crags: planar facets on jittered lattices at
+// several scales, each scale fading out where the terrain mesh gets too
+// coarse to carry it. Everything is driven by the data's own slope.
+export const RELIEF_R = 5200;
 let _relief = 0;
 export const lastRelief = () => _relief; // 0..1: how much relief was applied
+
+// Facet size (m), distance where the scale ends, distance where it is at
+// full strength, amplitude. The mesh cell at distance d is about d / 256.
+const CRAG = [
+  [130, 5200, 4100, 0.55],
+  [58, 2600, 2000, 0.7],
+  [26, 1300, 1000, 0.8],
+  [11.5, 650, 500, 0.85],
+  [5, 320, 240, 0.85],
+];
+// Facets are made on demand and kept per scale in a table around the
+// origin: 8 numbers per lattice cell, NaN where not made yet.
+const _facets = CRAG.map((C, k) => {
+  const r = Math.ceil((C[1] + 15) / C[0]) + Math.ceil((3 + 7 * k) * 0.61) + 2;
+  return { r, dim: 2 * r + 1, f: null };
+});
+const _spare = new Float64Array(8);
+let _facetsDem = _spare; // the data the tables were made for (none yet)
+let _fa = _spare; // the table the last facetAt() answered from
+
+// Steepness that does not cancel on crests (so aretes and summits break up
+// too) and the fall line, uphill, at most unit length. out = [s, fx, fz].
+const _sf = [0, 0, 0];
+function slopeFall(x, z, e) {
+  const h0 = demHeight(x, z);
+  const hE = demHeight(x + e, z), hW = demHeight(x - e, z), hS = demHeight(x, z + e), hN = demHeight(x, z - e);
+  const s = Math.sqrt(((hE - h0) ** 2 + (hW - h0) ** 2 + (hS - h0) ** 2 + (hN - h0) ** 2) * 0.5) / e;
+  const gx = (hE - hW) / (2 * e), gz = (hS - hN) / (2 * e);
+  const q = 1 / Math.max(Math.hypot(gx, gz), 0.5 * s, 1e-6);
+  _sf[0] = s; _sf[1] = gx * q; _sf[2] = gz * q;
+  return _sf;
+}
+
+// One facet of scale k: a plane through a jittered lattice point, set out
+// along the fall line there. A third of the facets lie back as benches, the
+// rest stand steeper, and all of them tilt sideways.
+function facetAt(k, cx, cz) {
+  const F = _facets[k], i = cx + F.r, j = cz + F.r;
+  let o = 0;
+  if (i >= 0 && j >= 0 && i < F.dim && j < F.dim) {
+    _fa = F.f; o = (j * F.dim + i) * 8;
+    if (_fa[o] === _fa[o]) return o;
+  } else _fa = _spare;
+  const cell = CRAG[k][0], seed = 3 + 7 * k;
+  const px = cx + 0.1 + 0.8 * hash2(cx + seed, cz), pz = cz + 0.1 + 0.8 * hash2(cx, cz + 57 + seed);
+  const sf = slopeFall((px - seed * 0.37) * cell, (pz + seed * 0.61) * cell, Math.max(8, 0.25 * cell));
+  const sc = Math.min(sf[0], 1.6);
+  const r3 = hash2(cx - 17, cz + 5 * seed), r4 = hash2(cx + 3 * seed, cz - 29), r5 = hash2(cx + 11 * seed, cz + 43);
+  const c = _fa;
+  c[o] = px; c[o + 1] = pz; c[o + 2] = sf[1]; c[o + 3] = sf[2];
+  c[o + 4] = (r3 < 0.34 ? -0.25 - r3 : 0.08 + 0.3 * (r3 - 0.34)) * sc;
+  c[o + 5] = 0.4 * (2 * r4 - 1) * sc;
+  c[o + 6] = 0.25 * (r5 - 0.5) * sc;
+  // Seen in plan a steep face is foreshortened down the fall line: this
+  // squeezes the facet the same way, so it keeps its shape on the face.
+  c[o + 7] = Math.min(sf[0] * sf[0], 1);
+  return o;
+}
+
+// Height of scale k in cells: neighbouring facets meet across a narrow
+// blended crease.
+function cragFacets(k, x, z) {
+  const cell = CRAG[k][0], seed = 3 + 7 * k;
+  const gx = x / cell + seed * 0.37, gz = z / cell - seed * 0.61;
+  const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz;
+  let sw = 0, sh = 0, reach = 1.2;
+  for (let j = -1; j <= 1; j++) {
+    // Facet centres keep 0.1 cell clear of their cell's edges: skip the
+    // cells that are out of reach whatever their jitter.
+    const mz = j < 0 ? fz + 0.1 : j > 0 ? 1.1 - fz : 0;
+    for (let i = -1; i <= 1; i++) {
+      const mx = i < 0 ? fx + 0.1 : i > 0 ? 1.1 - fx : 0;
+      if (mx * mx + mz * mz >= 1.2) continue;
+      const o = facetAt(k, ix + i, iz + j), c = _fa;
+      const dx = gx - c[o], dz = gz - c[o + 1];
+      const a = dx * c[o + 2] + dz * c[o + 3], b = dz * c[o + 2] - dx * c[o + 3];
+      // No facet reaches a lattice cell that is not searched here, so the sum
+      // is continuous; the few points out of every facet's reach keep the data.
+      const d = dx * dx + dz * dz + c[o + 7] * a * a;
+      if (d >= 1.2) continue;
+      if (d < reach) reach = d;
+      const wgt = Math.exp(-7 * d) * (1 - d / 1.2) ** 2;
+      // A plane near the facet's own centre that levels off beyond it.
+      const ac = a < -0.5 ? -0.5 : a > 0.5 ? 0.5 : a, bc = b < -0.5 ? -0.5 : b > 0.5 ? 0.5 : b;
+      sh += wgt * (c[o + 6] + c[o + 4] * ac + c[o + 5] * bc);
+      sw += wgt;
+    }
+  }
+  return (sh / (sw + 1e-9)) * sstep(1.2, 0.85, reach);
+}
+
 function rockRelief(x, z, w) {
   _relief = 0;
   const d = Math.hypot(x, z + 15);
   if (d >= RELIEF_R) return 0;
-  const fade = sstep(RELIEF_R, RELIEF_R * 0.55, d) * w;
-  if (fade <= 0) return 0;
-  const e = 6;
-  const gx = (demHeight(x + e, z) - demHeight(x - e, z)) / (2 * e), gz = (demHeight(x, z + e) - demHeight(x, z - e)) / (2 * e);
-  const steep = sstep(0.85, 1.45, Math.hypot(gx, gz));
+  const steep = sstep(0.75, 1.45, slopeFall(x, z, 12)[0]) * w;
   if (steep <= 0) return 0;
-  _relief = fade * steep;
-  const r1 = ridged2(x / 31 + 4.1, z / 31 - 2.7, 4, 2.2, 0.5);
-  const r2 = ridged2(x / 9.5 - 7.3, z / 9.5 + 1.9, 3, 2.3, 0.5);
-  const d0 = 11 * (r1 - 0.5) + 3.2 * (r2 - 0.5);
-  // Bedded rock: flat treads and steep risers every few metres of height.
-  const h = demHeight(x, z) + d0;
-  const T = 13, dip = 0.21 * x + 0.12 * z + 5 * Math.sin(x * 0.031 + z * 0.017) + 3 * Math.sin(z * 0.043 - x * 0.012 + 1.7);
-  const q = (h + dip) / T, qi = Math.floor(q), f = q - qi;
-  const bh = (qi * 0.618034) % 1, a = 0.22 + 0.36 * (bh < 0 ? bh + 1 : bh);
-  const step = T * (qi + sstep(a, 0.96, f)) - dip - h;
-  return _relief * (d0 + 0.85 * step);
+  if (_facetsDem !== DEM) { _facetsDem = DEM; for (const F of _facets) F.f = new Float64Array(F.dim * F.dim * 8).fill(NaN); }
+  let h = 0, any = 0;
+  for (let k = 0; k < CRAG.length; k++) {
+    const C = CRAG[k];
+    if (d >= C[1]) break;
+    const f = sstep(C[1], C[2], d);
+    h += f * C[3] * C[0] * cragFacets(k, x, z);
+    if (f > any) any = f;
+  }
+  _relief = steep * any;
+  return steep * h;
 }
 
 // Height of the rendered terrain anywhere.

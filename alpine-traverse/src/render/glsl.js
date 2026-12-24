@@ -3,6 +3,14 @@ import { BED } from '../sim/terrain.js';
 
 const f = (v) => (Number.isInteger(v) ? v.toFixed(1) : String(v));
 
+// Sample points on a unit disc (Vogel spiral) as GLSL initialiser lists: an
+// even one for filtering, and one denser toward the centre, with each point's
+// radius, for the caster search.
+const spiral = (n, pow) => Array.from({ length: n }, (_, i) => { const r = ((i + 0.5) / n) ** pow, t = i * 2.399963; return [r * Math.cos(t), r * Math.sin(t), r]; });
+const disc = (n) => spiral(n, 0.5).map(([x, y]) => `vec2(${x.toFixed(4)}, ${y.toFixed(4)})`).join(', ');
+const ring = (n) => spiral(n, 0.75).map((q) => `vec3(${q.map((v) => v.toFixed(4)).join(', ')})`).join(', ');
+const ringWeight = (n) => spiral(n, 0.75).reduce((s, q) => s + 1 - 0.92 * q[2] * q[2], 0);
+
 export const COMMON = /* glsl */ `
 uniform vec3 uSunDir;
 uniform vec3 uSunCol;
@@ -115,34 +123,101 @@ vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
 vec3 applyHaze(vec3 col, vec3 wp, vec3 cam) { return applyHaze(col, wp, cam, 1.); }
 
 // ------------------------------------------------------------ shadows
+// Three maps in one light frame: uShC0 (a few metres around the climber),
+// uShNear (the surrounding 18 m) and the static uShFar. The sun's disc is half
+// a degree wide, so a shadow edge is sharp where the caster touches the snow
+// and widens by about 9 mm for every metre behind it. The filter radius follows
+// that: the distance to the casters comes from a small search in uShNear.
+uniform highp sampler2DShadow uShC0;
+uniform highp sampler2D uShRaw; // depth of uShNear packed in two bytes (filters linearly)
+uniform vec4 uShC0R;            // uShNear uv to uShC0 uv: scale xy, offset zw
+uniform vec4 uShGeo;            // uv per metre: uShC0 xy, uShNear zw
+uniform vec4 uShPen;            // metres per depth unit, penumbra radius per metre, search radius (m), widest radius (m)
+uniform vec3 uShOfs;            // lift off the surface along its face normal, metres: uShC0, uShNear, uShFar
+const vec2 SH_DISC[16] = vec2[16](${disc(16)});
+const vec3 SH_RING[8] = vec3[8](${ring(8)});
+
+// Sharpest filter: four bilinear comparisons, a 3x3 texel tent.
 float pcf(highp sampler2DShadow map, vec3 sc, float texel) {
-  float s = 0.;
-  s += texture(map, vec3(sc.xy + vec2(-.5, -.5) * texel, sc.z));
-  s += texture(map, vec3(sc.xy + vec2(.5, -.5) * texel, sc.z));
-  s += texture(map, vec3(sc.xy + vec2(-.5, .5) * texel, sc.z));
-  s += texture(map, vec3(sc.xy + vec2(.5, .5) * texel, sc.z));
-  s += texture(map, vec3(sc.xy + vec2(0., -1.3) * texel, sc.z));
-  s += texture(map, vec3(sc.xy + vec2(0., 1.3) * texel, sc.z));
-  s += texture(map, vec3(sc.xy + vec2(-1.3, 0.) * texel, sc.z));
-  s += texture(map, vec3(sc.xy + vec2(1.3, 0.) * texel, sc.z));
-  return s * .125;
+  vec2 o = vec2(.5, -.5) * texel;
+  return .25 * (texture(map, vec3(sc.xy + o.xx, sc.z)) + texture(map, vec3(sc.xy + o.xy, sc.z))
+              + texture(map, vec3(sc.xy + o.yx, sc.z)) + texture(map, vec3(sc.xy + o.yy, sc.z)));
 }
-// 1 = lit. bias in metres along the light.
+// Disc of radius ruv (uv units), 16 comparisons. deep: the caster search found
+// nothing but casters, so four shaded taps on the rim settle it.
+float pcfDisc(highp sampler2DShadow map, vec3 sc, vec2 ruv, bool deep) {
+  float s = 0.;
+  for (int i = 12; i < 16; i++) s += texture(map, vec3(sc.xy + SH_DISC[i] * ruv, sc.z));
+  if (deep && s == 0.) return 0.;
+  for (int i = 0; i < 12; i++) s += texture(map, vec3(sc.xy + SH_DISC[i] * ruv, sc.z));
+  return s * .0625;
+}
+float shFilter(highp sampler2DShadow map, vec3 sc, vec2 ruv, float texel, bool deep) {
+  if (max(ruv.x, ruv.y) < 1.25 * texel) return pcf(map, sc, texel);
+  return pcfDisc(map, sc, max(ruv, vec2(texel)), deep);
+}
+// Casters that can hide part of the sun from a point: x = their distance in
+// depth units (far ones count more), y = how much of the search disc they
+// cover. A caster d metres toward the sun matters only within the sun's cone,
+// d * uShPen.y to the side; the test is four times wider so that the few taps
+// find it, which still leaves out the ground's own relief on nearby rays.
+vec2 shBlockers(vec2 uv, float z, vec2 ruv) {
+  float reach = 4. * uShPen.x * uShPen.y / uShPen.z;
+  float n = 0., sd = 0., sdd = 0.;
+  for (int i = 0; i < 8; i++) {
+    vec3 q = SH_RING[i];
+    vec2 t = textureLod(uShRaw, uv + q.xy * ruv, 0.).rg;
+    float gap = max(z - (t.x + t.y * (1. / 255.)), 0.);
+    float w = (1. - .92 * q.z * q.z) * clamp((gap * reach - q.z) * 4. + .5, 0., 1.);
+    n += w; sd += w * gap; sdd += w * gap * gap;
+  }
+  return vec2(sd > 0. ? sdd / sd : 0., n * ${(1 / ringWeight(8)).toFixed(5)});
+}
+// 1 = lit. Biases are in depth units of the near and far maps.
 float sunShadow(vec3 wp, float biasNear, float biasFar) {
   if (uShInfo.w < .5) return 1.;
-  vec4 a = uShNearM * vec4(wp, 1.);
-  vec3 sn = a.xyz * .5 + .5;
-  vec2 e = abs(a.xy);
-  float edge = max(e.x, e.y);
+  // The terrain is drawn into the maps by its faces turned away from the sun,
+  // so a slope in its own shade is compared with itself. The coarser maps look
+  // up a point lifted off the face by about a texel: their filter must not
+  // reach into the ground behind such a slope, where the map reads "lit".
+#ifdef gl_FragDepthEXT // set by three.js in fragment shaders; a vertex shader has no derivatives and gets no lift
+  vec3 ng = cross(dFdx(wp), dFdy(wp));
+  float nn = dot(ng, ng);
+  ng = nn > 0. ? ng * inversesqrt(nn) : vec3(0., 1., 0.);
+  if (dot(ng, cameraPosition - wp) < 0.) ng = -ng;
+  // (Not within arm's reach of the camera: the derivative is too noisy there
+  // and the fine map needs no lift.)
+  ng *= smoothstep(1.2, 2.4, distance(cameraPosition, wp));
+#else
+  vec3 ng = vec3(0.);
+#endif
+  vec3 a0 = (uShNearM * vec4(wp, 1.)).xyz;
+  vec3 dn = (uShNearM * vec4(ng, 0.)).xyz;
+  vec3 a = a0 + dn * uShOfs.y;
+  float edge = max(abs(a.x), abs(a.y));
+  bool inNear = edge < 1. && abs(a.z) < 1.;
   float sFar = 1.;
-  vec4 b = uShFarM * vec4(wp, 1.);
-  vec3 sf = b.xyz * .5 + .5;
-  if (all(lessThan(abs(b.xyz), vec3(.995)))) sFar = pcf(uShFar, vec3(sf.xy, sf.z - biasFar), uShInfo.y);
-  if (edge < 1. && abs(a.z) < 1.) {
-    float sNear = pcf(uShNear, vec3(sn.xy, sn.z - biasNear), uShInfo.x);
-    return mix(sNear, sFar, smoothstep(.86, .99, edge));
+  if (!inNear || edge > .82) {
+    vec4 b = uShFarM * vec4(wp + ng * uShOfs.z, 1.);
+    if (all(lessThan(abs(b.xyz), vec3(.995)))) sFar = pcf(uShFar, vec3(b.xy * .5 + .5, b.z * .5 + .5 - biasFar), uShInfo.y);
+    if (!inNear) return sFar;
   }
-  return sFar;
+  vec3 sn = vec3(a.xy * .5 + .5, a.z * .5 + .5 - biasNear);
+  a0 += dn * uShOfs.x;
+  vec3 s0 = vec3((a0.xy * .5 + .5) * uShC0R.xy + uShC0R.zw, a0.z * .5 + .5 - biasNear);
+  vec2 e0 = abs(s0.xy * 2. - 1.);
+  float w0 = 1. - smoothstep(.84, .97, max(e0.x, e0.y));
+  // Penumbra radius in metres. A point with no caster around it needs no wide
+  // filter; the radius grows in as casters enter the disc.
+  vec2 blk = shBlockers(sn.xy, sn.z, uShPen.z * uShGeo.zw);
+  float r = min(blk.x * uShPen.x * uShPen.y, uShPen.w) * smoothstep(0., .1, blk.y);
+  bool deep = blk.y > .995;
+  // Wide penumbrae are filtered in the coarser map, whose texels suit them.
+  w0 *= 1. - smoothstep(.020, .028, r);
+  float s = 0.;
+  if (w0 > .001) s += w0 * shFilter(uShC0, s0, r * uShGeo.xy, uShInfo.x, deep);
+  if (w0 < .999) s += (1. - w0) * shFilter(uShNear, sn, r * uShGeo.zw, uShInfo.x, deep);
+  return mix(s, sFar, smoothstep(.82, .98, edge));
 }
 `;
 
@@ -169,21 +244,45 @@ float glints(vec3 wp, vec3 N, vec3 V, float px) {
   return g;
 }
 
-// Layered dark rock. Returns albedo; outputs a normal tilt and a ledge factor.
+// Bedded rock, mirroring the rock geometry in sim/terrain.js (BED): beds of
+// varying thickness cut into bricks by joints across x and across z.
+const float BED_A1 = ${f(BED.a1)}, BED_F1 = ${f(BED.f1)}, BED_A2 = ${f(BED.a2)}, BED_F2 = ${f(BED.f2)}, BED_WM = ${f(BED.wm)}, BED_MX = ${f(BED.mx)};
+const vec4 BED_JA = vec4(${BED.ja.map(f).join(', ')}), BED_JB = vec4(${BED.jb.map(f).join(', ')}), BED_JJ = vec4(${BED.jj.map(f).join(', ')});
+
+// Place of a point in the bedding: x = bed index, y = metres above the bed's
+// lower plane, z = metres below its upper plane.
+vec3 rockBed(vec3 wp) {
+  float q = (wp.y + BED_DZ * wp.z + BED_DX * wp.x + BED_WA * sin(BED_WX * wp.x + BED_WZ * wp.z)) / BED_T;
+  float w = q + BED_A1 * sin(BED_F1 * q) + BED_A2 * sin(BED_F2 * q + 1.);
+  float th = BED_T / (1. + BED_A1 * BED_F1 * cos(BED_F1 * q) + BED_A2 * BED_F2 * cos(BED_F2 * q + 1.));
+  float j = floor(w);
+  return vec3(j, (w - j) * th, (j + 1. - w) * th);
+}
+// Nearest joint of one set (0 across x, 1 across z) in bed j at coordinate c,
+// for joints spaced w apart: x = signed distance in metres, y = its index.
+vec2 rockJointW(float c, float w, float j, float set) {
+  float g = c / w, n = floor(g);
+  float ph = BED_JJ.z * j + BED_JJ.w * set;
+  float b0 = n + BED_JJ.x * sin(BED_JJ.y * n + ph), b1 = n + 1. + BED_JJ.x * sin(BED_JJ.y * (n + 1.) + ph);
+  return g - b0 < b1 - g ? vec2((g - b0) * w, n) : vec2((g - b1) * w, n + 1.);
+}
+vec2 rockJoint(float c, float j, float set) {
+  vec4 P = set < .5 ? BED_JA : BED_JB;
+  return rockJointW(c, P.x + P.y * sin(P.z * j + P.w), j, set);
+}
+
+// Procedural tone of the bedded rock without the scans: albedo, a crack mask
+// along the bed planes and the position within the bed (1 at its base).
 vec3 rockAlbedo(vec3 wp, float scale, out float crack, out float tread) {
   vec3 q = wp / scale;
-  float bed = (q.y + BED_DZ * q.z + BED_DX * q.x + BED_WA * sin(BED_WX * q.x + BED_WZ * q.z)) / BED_T;
-  float far = step(5., scale);
-  bed += .3 * sin(bed * 1.7) + .35 * (vnoise(q.xz * .8) - .5) + far * 2.2 * (vnoise(q.xz * .23 + 3.) - .5);
-  float layer = floor(bed), fr = fract(bed);
-  float tone = hash12(vec2(layer, 3.7));
+  vec3 bd = rockBed(q);
+  float tone = hash12(vec2(bd.x, 3.7));
   float n = fbm3(q * vec3(2.2, 6., 2.2));
-  vec3 a = mix(vec3(.030, .031, .034), vec3(.084, .082, .084), tone * mix(.6, .25, far) + n * mix(.5, .75, far));
-  a = mix(a, vec3(.100, .080, .064), smoothstep(.55, .8, vnoise3(q * .9 + 4.)) * .3); // rusty staining
-  float joint = abs(vnoise(vec2(q.x + q.z, layer * 7.3) * 1.6) - .5);
-  crack = max(smoothstep(.07, .0, abs(fr - .5)), smoothstep(.02, .0, joint) * .8);
-  tread = smoothstep(.5, .1, fr);
-  return a * (1. - mix(.65, .2, far) * crack);
+  vec3 a = vec3(.26, .205, .155) * (.55 + .3 * tone + .5 * n);
+  a = mix(a, a * vec3(1.25, .92, .72), smoothstep(.55, .8, vnoise3(q * .9 + 4.)) * .5); // rusty staining
+  crack = 1. - smoothstep(.004, .012, min(bd.y, bd.z));
+  tread = bd.z / (bd.y + bd.z);
+  return a * (1. - .65 * crack);
 }
 
 // Eroded fractal relief for distant faces (derivative-damped fbm after
