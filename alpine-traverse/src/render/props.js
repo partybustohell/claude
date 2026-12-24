@@ -650,118 +650,29 @@ function axeClearance(x, y, z) {
 // ═════════════════════════════════════════════════════════════ GLOVES ════
 // Hand-local frame (right hand): origin at the anatomical wrist joint, +X toward the little
 // finger, +Y out of the back of the hand, fingers along −Z.
+//
+// A leather work glove: chestnut cowhide fingers, thumb and palm with darker side strips
+// (fourchettes) between the fingers, a near-black leather panel over the back of the hand, a
+// slate soft-shell pad over the knuckles, and a snug dark cuff with a webbing strap and buckle.
+// The soft shape is one signed-distance field. Sewn detail finer than that field's mesh (seam
+// welts, binding, rows of stitches, creases) is laid on afterwards as thin explicit strips that
+// follow iso-lines of per-vertex pattern coordinates.
 const FINGER_DEF = [
-  { mcp: [-0.031, 0.000, -0.092], len: [0.045, 0.027, 0.024], rad: [0.0130, 0.0122, 0.0115, 0.0106] },
-  { mcp: [-0.0075, 0.002, -0.097], len: [0.049, 0.031, 0.025], rad: [0.0132, 0.0124, 0.0117, 0.0108] },
-  { mcp: [0.016, 0.000, -0.093], len: [0.045, 0.029, 0.025], rad: [0.0128, 0.0120, 0.0113, 0.0104] },
-  { mcp: [0.038, -0.004, -0.083], len: [0.036, 0.022, 0.022], rad: [0.0120, 0.0110, 0.0102, 0.0095] },
+  { mcp: [-0.031, 0.000, -0.092], len: [0.045, 0.027, 0.024], rad: [0.0131, 0.0124, 0.0117, 0.0108] },
+  { mcp: [-0.0075, 0.002, -0.097], len: [0.049, 0.031, 0.025], rad: [0.0133, 0.0126, 0.0119, 0.0110] },
+  { mcp: [0.016, 0.000, -0.093], len: [0.045, 0.029, 0.025], rad: [0.0129, 0.0122, 0.0115, 0.0106] },
+  { mcp: [0.038, -0.004, -0.083], len: [0.036, 0.022, 0.022], rad: [0.0120, 0.0111, 0.0103, 0.0096] },
 ];
-const LEATHER = [0.20, 0.11, 0.06];
-const GLOVE_FABRIC = [0.042, 0.055, 0.082];
-const GLOVE_CUFF = [0.032, 0.040, 0.058];
-const WEBBING = [0.012, 0.012, 0.014];
+const LEATHER = [0.35, 0.18, 0.088];
+const LEATHER_SIDE = [0.165, 0.080, 0.039];
+const LEATHER_PALM = [0.205, 0.120, 0.070];
+const LEATHER_BACK = [0.105, 0.066, 0.045];
+const GLOVE_FABRIC = [0.19, 0.205, 0.23];
+const GLOVE_CUFF = [0.070, 0.056, 0.046];
+const WEBBING = [0.016, 0.016, 0.019];
+const THREAD = [0.50, 0.36, 0.21];
+const WELT = [0.115, 0.052, 0.024];
 
-function makeHand(pose) {
-  const bb = [];
-  const note = (p, r) => bb.push([p[0], p[1], p[2], r]);
-  const fingers = [], meta = [];
-  for (let i = 0; i < 4; i++) {
-    const def = FINGER_DEF[i], ps = pose.fingers[i], sh = ps.shift || [0, 0, 0];
-    const sp = (ps.splay || 0) * DEG, fw = [Math.sin(sp), 0, -Math.cos(sp)];
-    let p = [def.mcp[0] + sh[0], def.mcp[1] + sh[1], def.mcp[2] + sh[2]];
-    const pts = [p];
-    let cum = 0;
-    for (let k = 0; k < 3; k++) {
-      cum += ps.curl[k] * DEG;
-      const c = Math.cos(cum), s = Math.sin(cum);
-      const dx = fw[0] * c + (ps.drift ? ps.drift[k] : 0), dy = -s, dz = fw[2] * c;
-      const l = def.len[k] / Math.hypot(dx, dy, dz);
-      p = [p[0] + dx * l, p[1] + dy * l, p[2] + dz * l];
-      pts.push(p);
-    }
-    const segs = [];
-    for (let k = 0; k < 3; k++) { segs.push(makeRC(pts[k], pts[k + 1], def.rad[k], def.rad[k + 1])); note(pts[k + 1], def.rad[k + 1]); }
-    note(pts[0], def.rad[0] + 0.003);
-    fingers.push(segs);
-    meta.push(makeRC([pts[0][0] * 0.5 + 0.002, 0.001, -0.014], pts[0], 0.0155, def.rad[0] + 0.0014));
-  }
-  const tp = pose.thumb, tr = [0.0168, 0.0146, 0.0130, 0.0118], thumb = [];
-  for (let k = 0; k < 3; k++) { thumb.push(makeRC(tp[k], tp[k + 1], tr[k], tr[k + 1])); note(tp[k + 1], tr[k + 1]); }
-  note(tp[0], tr[0]);
-  const web = makeRC([-0.022, -0.006, -0.050], [tp[1][0] * 0.6 - 0.008, tp[1][1] * 0.6 - 0.004, tp[1][2] * 0.6 - 0.02], 0.013, 0.011);
-  // cuff
-  const cd = pose.cuffDir, pre = pose.cuffPre, post = pose.cuffPost, RND = 0.003;
-  const cuff = makeCC([-cd[0] * pre, -cd[1] * pre, -cd[2] * pre], [cd[0] * (post - RND), cd[1] * (post - RND), cd[2] * (post - RND)],
-    pose.cuffR0 - RND, pose.cuffR1 - RND);
-  note([cd[0] * post, cd[1] * post, cd[2] * post], pose.cuffR1 + 0.006);
-  note([-cd[0] * pre, -cd[1] * pre, -cd[2] * pre], pose.cuffR0 + 0.004);
-  note([0, 0, -0.05], 0.05);
-  const o4 = [0, 0, 0, 0];
-
-  function comps(x, y, z, o) {
-    let dF = 1e9;
-    for (let i = 0; i < 4; i++) {
-      const f = fingers[i];
-      let d = rcd(f[0], x, y, z);
-      d = smin(d, rcd(f[1], x, y, z), 0.005);
-      d = smin(d, rcd(f[2], x, y, z), 0.005);
-      dF = smin(dF, d, 0.0036);
-    }
-    let dT = rcd(thumb[0], x, y, z);
-    dT = smin(dT, rcd(thumb[1], x, y, z), 0.006);
-    dT = smin(dT, rcd(thumb[2], x, y, z), 0.005);
-    dT = smin(dT, rcd(web, x, y, z), 0.012);
-    let dP = rboxd(x - 0.003, y + 0.002, z + 0.052, 0.041, 0.0135, 0.044, 0.012);
-    for (let i = 0; i < 4; i++) dP = smin(dP, rcd(meta[i], x, y, z), 0.010);
-    const s = x * cd[0] + y * cd[1] + z * cd[2];
-    let dC = ccd(cuff, x, y, z) - RND;
-    const strap = Math.max(dC - 0.0026, Math.abs(s - pose.strapAt) - 0.008);
-    const hem = Math.max(dC - 0.0028, Math.abs(s - (post - 0.006)) - 0.0045);
-    dC = smin(dC, Math.min(strap, hem), 0.002);
-    o[0] = dF; o[1] = dT; o[2] = dP; o[3] = dC;
-  }
-  function sdf(x, y, z) {
-    comps(x, y, z, o4);
-    let d = smin(o4[2], o4[0], 0.009);
-    d = smin(d, o4[1], 0.010);
-    return smin(d, o4[3], 0.007);
-  }
-  const p5 = [0, 0, 0, 0];
-  function paint(x, y, z, nx, ny, nz, o) {
-    comps(x, y, z, p5);
-    const dF = p5[0], dT = p5[1], dP = p5[2], dC = p5[3], dHand = Math.min(dF, dT, dP);
-    const s = x * cd[0] + y * cd[1] + z * cd[2];
-    const n1 = fbm(x * 55, y * 55, z * 55) - 0.5, n2 = fbm(x * 260 + 9, y * 260, z * 260) - 0.5;
-    // leather
-    let r = LEATHER[0] * (1 + n1 * 0.5 + n2 * 0.2), g = LEATHER[1] * (1 + n1 * 0.5 + n2 * 0.2), b = LEATHER[2] * (1 + n1 * 0.45 + n2 * 0.2);
-    let rough = 0.6 + n1 * 0.16;
-    // fabric panel across the back of the hand
-    const qx = Math.abs(x - 0.004) - 0.036 + 0.014, qz = Math.abs(z + 0.036) - 0.040 + 0.014;
-    const rr = Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) - 0.014;
-    const wPanel = sstep(-0.001, 0.003, y - 0.001) * sstep(0.0012, -0.0012, rr);
-    const weave = 1 + n2 * 0.35;
-    r = mix(r, GLOVE_FABRIC[0] * weave, wPanel); g = mix(g, GLOVE_FABRIC[1] * weave, wPanel); b = mix(b, GLOVE_FABRIC[2] * weave, wPanel);
-    rough = mix(rough, 0.85, wPanel);
-    // gauntlet cuff, cinch strap, hem
-    const wCuff = sstep(0.0035, -0.0005, dC - dHand);
-    let cr = GLOVE_CUFF[0] * weave, cg = GLOVE_CUFF[1] * weave, cb = GLOVE_CUFF[2] * weave, crough = 0.85;
-    const wStrap = sstep(0.0092, 0.0078, Math.abs(s - pose.strapAt));
-    cr = mix(cr, WEBBING[0], wStrap); cg = mix(cg, WEBBING[1], wStrap); cb = mix(cb, WEBBING[2], wStrap); crough = mix(crough, 0.7, wStrap);
-    const wHem = sstep(post - 0.012, post - 0.0095, s);
-    cr = mix(cr, LEATHER[0] * 0.55, wHem); cg = mix(cg, LEATHER[1] * 0.55, wHem); cb = mix(cb, LEATHER[2] * 0.55, wHem); crough = mix(crough, 0.65, wHem);
-    r = mix(r, cr, wCuff); g = mix(g, cg, wCuff); b = mix(b, cb, wCuff); rough = mix(rough, crough, wCuff);
-    // grime in the creases between fingers / at the seams
-    const hc = 0.006, cav = 1 - clamp(sdf(x + nx * hc, y + ny * hc, z + nz * hc) / hc, 0, 1);
-    const k = 1 - 0.55 * cav;
-    o[0] = r * k; o[1] = g * k; o[2] = b * k; o[3] = rough; o[4] = 0;
-  }
-  const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
-  for (const q of bb) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], q[a] - q[3] - 0.006); mx[a] = Math.max(mx[a], q[a] + q[3] + 0.006); }
-  return { sdf, paint, min: mn, max: mx, cuffEnd: [cd[0] * post, cd[1] * post, cd[2] * post], bb };
-}
-
-// ── right hand gripping the axe head ─────────────────────────────────────
-// Rotation hand-local → axe frame (row-major), then translation.
 function eulerYXZ(yaw, pitch, roll) {
   const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(pitch, yaw, roll, 'YXZ')).elements;
   return [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]];
@@ -769,25 +680,452 @@ function eulerYXZ(yaw, pitch, roll) {
 const mul3 = (M, v) => [M[0] * v[0] + M[1] * v[1] + M[2] * v[2], M[3] * v[0] + M[4] * v[1] + M[5] * v[2], M[6] * v[0] + M[7] * v[1] + M[8] * v[2]];
 const mulT3 = (M, v) => [M[0] * v[0] + M[3] * v[1] + M[6] * v[2], M[1] * v[0] + M[4] * v[1] + M[7] * v[2], M[2] * v[0] + M[5] * v[1] + M[8] * v[2]];
 const norm3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+// unit vector, or `alt` when v is too short to have a direction
+const unit3 = (v, alt) => { const l = Math.hypot(v[0], v[1], v[2]); return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : alt; };
 
+// Outline of the panel on the back of the hand, in (x, z). Angular, like a cut pattern piece.
+const PANEL = [[-0.029, 0.012], [-0.034, -0.048], [-0.026, -0.078], [0.012, -0.081], [0.034, -0.068], [0.040, -0.046], [0.038, 0.012]];
+const PANEL_EDGES = PANEL.map((a, i) => {
+  const b = PANEL[(i + 1) % PANEL.length];
+  let nx = b[1] - a[1], nz = -(b[0] - a[0]);
+  const l = Math.hypot(nx, nz); nx /= l; nz /= l;
+  if (nx * (0.003 - a[0]) + nz * (-0.03 - a[1]) > 0) { nx = -nx; nz = -nz; }   // outward
+  return [nx, nz, nx * a[0] + nz * a[1]];
+});
+function panelD(x, z) {
+  let d = -1;
+  for (const e of PANEL_EDGES) d = Math.max(d, e[0] * x + e[1] * z - e[2]);
+  return d;
+}
+
+function makeHand(pose) {
+  const bb = [];
+  const note = (p, r) => bb.push([p[0], p[1], p[2], r]);
+  const ball = (pts, rad) => {
+    const c = [0, 0, 0];
+    for (const p of pts) { c[0] += p[0] / pts.length; c[1] += p[1] / pts.length; c[2] += p[2] / pts.length; }
+    let R = 0;
+    pts.forEach((p, i) => { R = Math.max(R, Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]) + rad[i]); });
+    return [c[0], c[1], c[2], R + 0.003];
+  };
+  // A digit = three round cones, with the frame of every phalanx kept for the pattern:
+  // d along the bone, e out of the back of the digit, a = d × e across it.
+  const digit = (pts, rad, dirs, backs) => {
+    const seg = [];
+    let s0 = 0;
+    for (let k = 0; k < 3; k++) {
+      const L = Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1], pts[k + 1][2] - pts[k][2]);
+      seg.push({ rc: makeRC(pts[k], pts[k + 1], rad[k], rad[k + 1]), p: pts[k], d: dirs[k], e: backs[k], a: cross3(dirs[k], backs[k]), L, s0, r0: rad[k], r1: rad[k + 1] });
+      s0 += L;
+    }
+    // the leather stands a little proud over the two joints
+    const kn = [1, 2].map((k) => {
+      const e = norm3([backs[k - 1][0] + backs[k][0], backs[k - 1][1] + backs[k][1], backs[k - 1][2] + backs[k][2]]);
+      return [pts[k][0] + e[0] * 0.0017, pts[k][1] + e[1] * 0.0017, pts[k][2] + e[2] * 0.0017, rad[k] + 0.0005];
+    });
+    for (let k = 0; k < 4; k++) note(pts[k], rad[k] + 0.002);
+    // flex = how far each of the two joints is bent (radians)
+    const flex = [1, 2].map((k) => Math.acos(clamp(dirs[k - 1][0] * dirs[k][0] + dirs[k - 1][1] * dirs[k][1] + dirs[k - 1][2] * dirs[k][2], -1, 1)));
+    return { seg, kn, pts, ball: ball(pts, rad), flex };
+  };
+  const digits = [];
+  for (let i = 0; i < 4; i++) {
+    const def = FINGER_DEF[i], ps = pose.fingers[i], sh = ps.shift || [0, 0, 0];
+    const sp = (ps.splay || 0) * DEG, fw = [Math.sin(sp), 0, -Math.cos(sp)], side = [Math.cos(sp), 0, Math.sin(sp)];
+    const pts = [[def.mcp[0] + sh[0], def.mcp[1] + sh[1], def.mcp[2] + sh[2]]], dirs = [], backs = [];
+    let cum = 0;
+    for (let k = 0; k < 3; k++) {
+      cum += ps.curl[k] * DEG;
+      const c = Math.cos(cum), s = Math.sin(cum), dr = ps.drift ? ps.drift[k] : 0;
+      const d = norm3([fw[0] * c + side[0] * dr, -s, fw[2] * c + side[2] * dr]), e = [fw[0] * s, c, fw[2] * s];
+      const ed = e[0] * d[0] + e[1] * d[1] + e[2] * d[2], p0 = pts[k], L = def.len[k];
+      dirs.push(d); backs.push(norm3([e[0] - d[0] * ed, e[1] - d[1] * ed, e[2] - d[2] * ed]));
+      pts.push([p0[0] + d[0] * L, p0[1] + d[1] * L, p0[2] + d[2] * L]);
+    }
+    digits.push(digit(pts, def.rad, dirs, backs));
+  }
+  {
+    // thumb: joints come straight from the pose; its back faces away from the inside of its curl
+    const tp = pose.thumb, sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    const dirs = [0, 1, 2].map((k) => norm3(sub(tp[k + 1], tp[k])));
+    const inside = [tp[0][0] + tp[3][0] - tp[1][0] - tp[2][0], tp[0][1] + tp[3][1] - tp[1][1] - tp[2][1], tp[0][2] + tp[3][2] - tp[1][2] - tp[2][2]];
+    const backs = dirs.map((d) => {
+      const k = inside[0] * d[0] + inside[1] * d[1] + inside[2] * d[2];
+      return unit3([d[0] * k - inside[0], d[1] * k - inside[1], d[2] * k - inside[2]], unit3(cross3(d, [1, 0, 0]), [0, 1, 0]));
+    });
+    digits.push(digit(tp, [0.0160, 0.0140, 0.0126, 0.0113], dirs, backs));
+  }
+  const digitD = (f, x, y, z) => {
+    const s = f.seg, k = f.kn;
+    let d = smin(rcd(s[0].rc, x, y, z), rcd(s[1].rc, x, y, z), 0.004);
+    d = smin(d, rcd(s[2].rc, x, y, z), 0.004);
+    d = smin(d, Math.hypot(x - k[0][0], y - k[0][1], z - k[0][2]) - k[0][3], 0.004);
+    return smin(d, Math.hypot(x - k[1][0], y - k[1][1], z - k[1][2]) - k[1][3], 0.004);
+  };
+  // ball of the thumb
+  const tp1 = pose.thumb[1], THENAR = [-0.020, -0.007, -0.050];
+  const web = makeRC(THENAR, [tp1[0] * 0.6 - 0.008, tp1[1] * 0.6 - 0.004, tp1[2] * 0.6 - 0.02], 0.013, 0.011);
+  const tBall = ball([...pose.thumb, THENAR], [0.016, 0.014, 0.0126, 0.0113, 0.013]);
+  const thumbD = (x, y, z) => smin(digitD(digits[4], x, y, z), rcd(web, x, y, z), 0.012);
+  // ── palm block, metacarpals, knuckle row ──
+  const meta = [0, 1, 2, 3].map((i) => makeRC([digits[i].pts[0][0] * 0.5 + 0.002, 0.001, -0.014], digits[i].pts[0], 0.0150, FINGER_DEF[i].rad[0] + 0.0012));
+  const knuckle = [0, 1, 2, 3].map((i) => [digits[i].pts[0][0], digits[i].pts[0][1] + 0.0030, digits[i].pts[0][2] + 0.0035, FINGER_DEF[i].rad[0] + 0.0008]);
+  const palmD = (x, y, z) => {
+    let d = rboxd(x - 0.003, y + 0.002, z + 0.050, 0.040, 0.0130, 0.046, 0.012);
+    for (let i = 0; i < 4; i++) {
+      d = smin(d, rcd(meta[i], x, y, z), 0.010);
+      const k = knuckle[i];
+      d = smin(d, Math.hypot(x - k[0], y - k[1], z - k[2]) - k[3], 0.005);
+    }
+    return d;
+  };
+  const pBall = [0.003, 0, -0.056, 0.064];
+  note([0.003, -0.002, -0.050], 0.066);
+  // ── cuff: runs on past the point where the sleeve takes over, so the sleeve always swallows its end ──
+  const cd = pose.cuffDir, pre = pose.cuffPre, post = pose.cuffPost, tuck = pose.cuffTuck || 0, RND = 0.003, end = post + tuck;
+  const cuffR = (s) => mix(pose.cuffR0, pose.cuffR1, (s + pre) / (post + pre));
+  const cuff = makeCC([-cd[0] * pre, -cd[1] * pre, -cd[2] * pre], [cd[0] * (end - RND), cd[1] * (end - RND), cd[2] * (end - RND)], pose.cuffR0 - RND, cuffR(end) - RND);
+  const strapAt = pose.strapAt, STRAP_HW = 0.0074, STRAP_T = 0.0017;
+  const cBall = [cd[0] * (end - pre) / 2, cd[1] * (end - pre) / 2, cd[2] * (end - pre) / 2, Math.hypot((end + pre) / 2, pose.cuffR1 + 0.004) + 0.003];
+  note([cd[0] * end, cd[1] * end, cd[2] * end], pose.cuffR1 + 0.008);
+  note([-cd[0] * pre, -cd[1] * pre, -cd[2] * pre], pose.cuffR0 + 0.004);
+  const cuffD = (x, y, z) => {
+    const d = ccd(cuff, x, y, z) - RND;
+    return smin(d, Math.max(d - STRAP_T, Math.abs(x * cd[0] + y * cd[1] + z * cd[2] - strapAt) - STRAP_HW + 0.0002), 0.0016);
+  };
+  // the hand folds back at the wrist: the inside of that bend is where the leather rucks up
+  const bendV = [cd[0], cd[1], cd[2] - 1], bend = unit3(bendV, [0, 1, 0]), bendAmt = clamp(Math.hypot(bendV[0], bendV[1], bendV[2]) * 1.6, 0, 1);
+
+  const CUT = 0.012;
+  const far = (b, x, y, z) => Math.hypot(x - b[0], y - b[1], z - b[2]) - b[3];
+  // component distances → o = [fingers, thumb, palm, cuff]; exact near the surface, a lower bound far away
+  function comps(x, y, z, o) {
+    let dF = 1e9;
+    for (let i = 0; i < 4; i++) {
+      const f = digits[i], b = far(f.ball, x, y, z);
+      dF = smin(dF, b > CUT ? b : digitD(f, x, y, z), 0.0022);
+    }
+    const bt = far(tBall, x, y, z), bp = far(pBall, x, y, z), bc = far(cBall, x, y, z);
+    o[0] = dF; o[1] = bt > CUT ? bt : thumbD(x, y, z); o[2] = bp > CUT ? bp : palmD(x, y, z); o[3] = bc > CUT ? bc : cuffD(x, y, z);
+  }
+  const o4 = [0, 0, 0, 0];
+  function sdf(x, y, z) {
+    comps(x, y, z, o4);
+    let d = smin(o4[2], o4[0], 0.008);
+    d = smin(d, o4[1], 0.010);
+    const dH = d, dC = o4[3];
+    d = smin(dH, dC, 0.0065);
+    if (bendAmt > 0 && d < 0.004 && d > -0.006) {
+      const u = dC - dH;
+      if (u > -0.017 && u < 0.017) {
+        const w = 1 - (u / 0.017) * (u / 0.017), m = sstep(0.004, 0.02, x * bend[0] + y * bend[1] + z * bend[2]);
+        const wob = 0.0016 * Math.sin(x * 150 + z * 90);
+        d += 0.0007 * bendAmt * w * w * m * Math.cos((u + wob) * (2 * Math.PI / 0.0062));
+      }
+    }
+    return d;
+  }
+
+  // Everything the pattern needs to know about a surface point: which digit owns it (iD, 4 =
+  // thumb) and where on that digit it is — fs along it (m), fq across it and fh toward its
+  // back (both in radii).
+  const Q = { dF: 0, dT: 0, dP: 0, dC: 0, iD: 0, fs: 0, fq: 0, fh: 0, s: 0, wear: 0 };
+  function probe(x, y, z) {
+    let dF = 1e9, iD = 0;
+    for (let i = 0; i < 4; i++) { const d = digitD(digits[i], x, y, z); if (d < dF) { dF = d; iD = i; } }
+    Q.dF = dF; Q.dT = thumbD(x, y, z); Q.dP = palmD(x, y, z); Q.dC = cuffD(x, y, z);
+    if (Q.dT < dF) iD = 4;
+    Q.iD = iD;
+    Q.s = x * cd[0] + y * cd[1] + z * cd[2];
+    const f = digits[iD];
+    let best = 1e9, sg = f.seg[0];
+    for (let k = 0; k < 3; k++) { const d = rcd(f.seg[k].rc, x, y, z); if (d < best) { best = d; sg = f.seg[k]; } }
+    const px = x - sg.p[0], py = y - sg.p[1], pz = z - sg.p[2];
+    const ax = px * sg.d[0] + py * sg.d[1] + pz * sg.d[2], r = mix(sg.r0, sg.r1, clamp(ax / sg.L, 0, 1));
+    Q.fs = sg.s0 + clamp(ax, 0, sg.L);
+    Q.fq = (px * sg.a[0] + py * sg.a[1] + pz * sg.a[2]) / r;
+    Q.fh = (px * sg.e[0] + py * sg.e[1] + pz * sg.e[2]) / r;
+    // scuffed, paler leather where the hide is stretched over the knuckles
+    let w = 0;
+    for (let k = 0; k < 2; k++) { const c = f.kn[k]; w = Math.max(w, 1 - Math.hypot(x - c[0], y - c[1], z - c[2]) / (c[3] + 0.004)); }
+    for (let i = 0; i < 4; i++) { const c = knuckle[i]; w = Math.max(w, 1 - Math.hypot(x - c[0], y - c[1] - 0.004, z - c[2]) / (c[3] + 0.006)); }
+    Q.wear = clamp(w * 3.2, 0, 1);
+    return Q;
+  }
+  // where a digit's own pattern starts (m along it): past the web for fingers, past the ball for the thumb
+  const ROOT = [0.010, 0.010, 0.010, 0.010, 0.026];
+  // how far the knuckle pad runs down the back of each finger (m along it)
+  const PAD_STOP = 0.016;
+
+  function paint(x, y, z, nx, ny, nz, o) {
+    const q = probe(x, y, z), dHand = Math.min(q.dF, q.dT, q.dP);
+    const n1 = fbm(x * 34 + 3, y * 34, z * 34) - 0.5, n2 = fbm(x * 150 + 9, y * 150, z * 150) - 0.5;
+    const onDigit = sstep(0.0015, -0.0015, Math.min(q.dF, q.dT) - q.dP) * sstep(ROOT[q.iD] - 0.006, ROOT[q.iD] + 0.002, q.fs);
+    // hide: blotchy, paler where worn, darker on the palm side
+    const tone = 1 + n1 * 0.95 + n2 * 0.36;
+    let r = LEATHER[0] * tone, g = LEATHER[1] * tone, b = LEATHER[2] * (tone - n1 * 0.1), rough = 0.56 + n1 * 0.2 - n2 * 0.1;
+    const under = sstep(0.15, -0.35, mix(ny, q.fh, onDigit));
+    r = mix(r, LEATHER_PALM[0] * tone, under); g = mix(g, LEATHER_PALM[1] * tone, under); b = mix(b, LEATHER_PALM[2] * tone, under);
+    // side strips of the digits
+    const sideW = onDigit * sstep(0.70, 0.84, Math.abs(q.fq));
+    r = mix(r, LEATHER_SIDE[0] * tone, sideW); g = mix(g, LEATHER_SIDE[1] * tone, sideW); b = mix(b, LEATHER_SIDE[2] * tone, sideW);
+    // slate soft-shell pad over the knuckle row, running a little way down the back of each finger
+    const pd = panelD(x, z), weave = 1 + n2 * 0.5 + n1 * 0.2;
+    const padF = q.iD < 4 ? sstep(0.30, 0.46, q.fh) * sstep(0.66, 0.56, Math.abs(q.fq)) * sstep(PAD_STOP + 0.0012, PAD_STOP - 0.0012, q.fs) : 0;
+    const padK = sstep(0.0015, 0.0032, pd) * sstep(-0.060, -0.066, z) * sstep(0.25, 0.45, ny) * sstep(0.002, 0.005, y);
+    const wPad = mix(padK, padF, onDigit);
+    r = mix(r, GLOVE_FABRIC[0] * weave, wPad); g = mix(g, GLOVE_FABRIC[1] * weave, wPad); b = mix(b, GLOVE_FABRIC[2] * weave, wPad);
+    rough = mix(rough, 0.88, wPad);
+    const wear = q.wear * (1 - sideW) * (1 - wPad) * (0.6 + n2);
+    r += 0.10 * wear; g += 0.065 * wear; b += 0.04 * wear; rough -= 0.12 * wear;
+    // near-black leather panel over the back of the hand
+    const wPanel = (1 - onDigit) * sstep(0.0008, -0.0008, pd) * sstep(0.10, 0.30, ny) * sstep(0.001, 0.004, y);
+    r = mix(r, LEATHER_BACK[0] * tone, wPanel); g = mix(g, LEATHER_BACK[1] * tone, wPanel); b = mix(b, LEATHER_BACK[2] * tone, wPanel);
+    rough = mix(rough, 0.62, wPanel);
+    // cuff and its strap
+    const wCuff = sstep(0.003, -0.0005, q.dC - dHand);
+    let cr = GLOVE_CUFF[0] * weave, cg = GLOVE_CUFF[1] * weave, cb = GLOVE_CUFF[2] * weave, crough = 0.9;
+    const wStrap = sstep(STRAP_HW + 0.0012, STRAP_HW - 0.0004, Math.abs(q.s - strapAt));
+    cr = mix(cr, WEBBING[0] * (1 + n2), wStrap); cg = mix(cg, WEBBING[1] * (1 + n2), wStrap); cb = mix(cb, WEBBING[2] * (1 + n2), wStrap); crough = mix(crough, 0.62, wStrap);
+    r = mix(r, cr, wCuff); g = mix(g, cg, wCuff); b = mix(b, cb, wCuff); rough = mix(rough, crough, wCuff);
+    // occlusion baked into the creases: between the fingers, in the wrist folds, under the strap edge
+    const hc = 0.005, cav = 1 - clamp(sdf(x + nx * hc, y + ny * hc, z + nz * hc) / hc, 0, 1);
+    const hf = 0.0016, fine = 1 - clamp(sdf(x + nx * hf, y + ny * hf, z + nz * hf) / hf, 0, 1);
+    const k = (1 - 0.6 * cav) * (1 - 0.45 * fine);
+    o[0] = r * k; o[1] = g * k; o[2] = b * k; o[3] = rough; o[4] = 0;
+  }
+
+  // Per-vertex pattern coordinates for the sewn detail. NaN = this seam does not pass here.
+  function pattern(part, toLocal) {
+    const nv = part.pos.length / 3, blank = () => new Float32Array(nv).fill(NaN);
+    const fq = [0, 1, 2, 3, 4].map(blank), fqPalm = [0, 1, 2, 3, 4].map(blank), crease = blank(), pan = blank(), rim = blank(), cs = blank(), join = blank();
+    const l = [0, 0, 0], ln = [0, 0, 0];
+    for (let i = 0; i < nv; i++) {
+      toLocal(part.pos[i * 3], part.pos[i * 3 + 1], part.pos[i * 3 + 2], l, false);
+      toLocal(part.nrm[i * 3], part.nrm[i * 3 + 1], part.nrm[i * 3 + 2], ln, true);
+      const q = probe(l[0], l[1], l[2]), dHand = Math.min(q.dF, q.dT, q.dP);
+      join[i] = q.dC - dHand;
+      if (q.dC < dHand - 0.0005) cs[i] = q.s;
+      else if (Math.min(q.dF, q.dT) < q.dP - 0.0004 && q.fs > ROOT[q.iD]) {
+        if (q.fh > -0.2) fq[q.iD][i] = q.fq;
+        if (q.fh < 0.2) fqPalm[q.iD][i] = q.fq;
+        if (q.fh > 0.5 && Math.abs(q.fq) < 0.6) crease[i] = q.iD + q.fs;
+      } else if (ln[1] > 0.12 && l[1] > 0.001 && q.dC > dHand + 0.002) pan[i] = panelD(l[0], l[2]);
+      else if (l[0] > 0.022 && q.dP < Math.min(q.dF, q.dT)) rim[i] = l[1] + 0.003;
+    }
+    return { fq, fqPalm, crease, pan, rim, cs, join };
+  }
+
+  // Ladder buckle on the strap, on the back of the wrist toward the thumb. Hard-surface part in
+  // the hand frame.
+  function buckle() {
+    const k = cd[1], back = unit3([-cd[0] * k, 1 - cd[1] * k, -cd[2] * k], [0, 1, 0]), round = cross3(cd, back);
+    const ang = 24 * DEG, w = [back[0] * Math.cos(ang) + round[0] * Math.sin(ang), back[1] * Math.cos(ang) + round[1] * Math.sin(ang), back[2] * Math.cos(ang) + round[2] * Math.sin(ang)];
+    const u = cross3(cd, w), rr = cuffR(strapAt) + STRAP_T - 0.0002;
+    const s = new Soup();
+    // frame bars across the strap, side rails, and the raised middle bar the webbing runs over
+    s.box(0, -0.0058, 0.0012, 0.0102, 0.0011, 0.0013); s.box(0, 0.0058, 0.0012, 0.0102, 0.0011, 0.0013);
+    s.box(-0.0092, 0, 0.0010, 0.0011, 0.0058, 0.0012); s.box(0.0092, 0, 0.0010, 0.0011, 0.0058, 0.0012);
+    s.box(0, 0.0004, 0.0019, 0.0092, 0.0010, 0.0010);
+    const part = s.build(flatPaint([0.05, 0.05, 0.055], 0.5, 0), 30);
+    return transformPart(part, [u[0], cd[0], w[0], u[1], cd[1], w[1], u[2], cd[2], w[2]], [cd[0] * strapAt + w[0] * rr, cd[1] * strapAt + w[1] * rr, cd[2] * strapAt + w[2] * rr]);
+  }
+
+  const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+  for (const q of bb) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], q[a] - q[3] - 0.006); mx[a] = Math.max(mx[a], q[a] + q[3] + 0.006); }
+  return { sdf, paint, pattern, buckle, min: mn, max: mx, bb, digits, padStop: PAD_STOP, strapAt, strapHW: STRAP_HW };
+}
+
+// ── sewn detail ──────────────────────────────────────────────────────────
+// The iso-line F = level over a meshed part, as chains of surface points [x, y, z, nx, ny, nz].
+// F holds one value per vertex (NaN = the line does not exist there). Every chain runs with
+// F > level on its left when seen from outside; a closed loop repeats its first point.
+function isoChains(part, F, level) {
+  const { pos, nrm, idx } = part, nv = pos.length / 3;
+  const ids = new Map(), P = [], next = [], prev = [];
+  const cross = (a, b) => {
+    const key = a < b ? a * nv + b : b * nv + a;
+    let id = ids.get(key);
+    if (id === undefined) {
+      const fa = F[a] - level, fb = F[b] - level, t = fa / (fa - fb), o = [0, 0, 0, 0, 0, 0];
+      for (let c = 0; c < 3; c++) { o[c] = pos[a * 3 + c] + (pos[b * 3 + c] - pos[a * 3 + c]) * t; o[3 + c] = nrm[a * 3 + c] + (nrm[b * 3 + c] - nrm[a * 3 + c]) * t; }
+      id = P.length; ids.set(key, id); P.push(o); next.push(-1); prev.push(-1);
+    }
+    return id;
+  };
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+    const fa = F[a] - level, fb = F[b] - level, fc = F[c] - level;
+    if (fa !== fa || fb !== fb || fc !== fc) continue;
+    const sa = fa < 0, sb = fb < 0, sc = fc < 0;
+    if (sa === sb && sb === sc) continue;
+    // o = the corner alone on its side of the line; the line crosses its two edges
+    let o, u, v, so;
+    if (sa !== sb && sa !== sc) { o = a; u = b; v = c; so = sa; } else if (sb !== sa && sb !== sc) { o = b; u = c; v = a; so = sb; } else { o = c; u = a; v = b; so = sc; }
+    const p = cross(o, u), q = cross(o, v), from = so ? q : p, to = so ? p : q;
+    if (next[from] < 0 && prev[to] < 0) { next[from] = to; prev[to] = from; }
+  }
+  const chains = [], seen = new Uint8Array(P.length);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < P.length; i++) {
+      if (seen[i] || next[i] < 0 || (pass === 0 && prev[i] >= 0)) continue;
+      const ch = [];
+      let j = i;
+      while (j >= 0 && !seen[j]) { seen[j] = 1; ch.push(P[j]); j = next[j]; }
+      if (j === i) ch.push(P[i]);
+      if (ch.length > 1) chains.push(ch);
+    }
+  }
+  return chains;
+}
+
+// Evenly spaced samples along a chain: [x, y, z, nx, ny, nz, tx, ty, tz] with unit normal and tangent.
+function walkChain(ch, spacing, start) {
+  const acc = [0];
+  for (let i = 1; i < ch.length; i++) acc.push(acc[i - 1] + Math.hypot(ch[i][0] - ch[i - 1][0], ch[i][1] - ch[i - 1][1], ch[i][2] - ch[i - 1][2]));
+  const len = acc[ch.length - 1], out = [];
+  if (len < spacing * 0.5) return out;
+  const n = start === undefined ? Math.max(1, Math.round(len / spacing)) : Math.floor((len - start) / spacing), step = start === undefined ? len / n : spacing;
+  let k = 1;
+  for (let i = 0; i <= n; i++) {
+    const s = Math.min(len, (start || 0) + i * step);
+    while (k < ch.length - 1 && acc[k] < s) k++;
+    const a = ch[k - 1], b = ch[k], u = (s - acc[k - 1]) / Math.max(acc[k] - acc[k - 1], 1e-9), o = new Array(9);
+    for (let c = 0; c < 6; c++) o[c] = a[c] + (b[c] - a[c]) * u;
+    const nn = unit3([o[3], o[4], o[5]], [0, 1, 0]);
+    o[3] = nn[0]; o[4] = nn[1]; o[5] = nn[2];
+    out.push(o);
+  }
+  for (let i = 0; i < out.length; i++) {
+    const a = out[Math.max(i - 1, 0)], b = out[Math.min(i + 1, out.length - 1)], o = out[i];
+    let t = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    if (out.length < 2 || (t[0] === 0 && t[1] === 0 && t[2] === 0)) t = [ch[ch.length - 1][0] - ch[0][0], ch[ch.length - 1][1] - ch[0][1], ch[ch.length - 1][2] - ch[0][2]];
+    const k2 = t[0] * o[3] + t[1] * o[4] + t[2] * o[5];
+    t = unit3([t[0] - o[3] * k2, t[1] - o[4] * k2, t[2] - o[5] * k2], [1, 0, 0]);
+    o[6] = t[0]; o[7] = t[1]; o[8] = t[2];
+  }
+  return out;
+}
+
+// A narrow raised strip along chains: a welt, a binding tape, the edge of a strap, a crease.
+// profile = [[offset across (m, + = left of the chain), height (m)], …] from right to left.
+function stripAlong(chains, profile, spacing, out) {
+  const m = profile.length, { pos, nrm, idx } = out;
+  for (const ch of chains) {
+    const W = walkChain(ch, spacing);
+    if (W.length < 2) continue;
+    const base = pos.length / 3;
+    for (const o of W) {
+      const n = [o[3], o[4], o[5]], b = cross3(n, [o[6], o[7], o[8]]);
+      for (let j = 0; j < m; j++) {
+        const [u, h] = profile[j];
+        pos.push(o[0] + b[0] * u + n[0] * h, o[1] + b[1] * u + n[1] * h, o[2] + b[2] * u + n[2] * h);
+        // lean the normal outward on the flanks so the strip shades as a rounded bead
+        const lean = m < 3 ? 0 : j === 0 ? -0.9 : j === m - 1 ? 0.9 : 0;
+        const v = norm3([n[0] + b[0] * lean, n[1] + b[1] * lean, n[2] + b[2] * lean]);
+        nrm.push(v[0], v[1], v[2]);
+      }
+    }
+    for (let i = 0; i < W.length - 1; i++) {
+      const a = base + i * m, b = a + m;
+      for (let j = 0; j < m - 1; j++) idx.push(a + j, b + j, b + j + 1, a + j, b + j + 1, a + j + 1);
+    }
+  }
+}
+
+// A row of stitches along chains, `side` metres to the left of them.
+function stitchAlong(chains, o, side, out) {
+  const { pos, nrm, idx } = out, { pitch, len, hw, h } = o;
+  // a thread lying on the leather: sunk at both ends, proud in the middle
+  const V = [[-len / 2, -hw, -0.00012, -0.5, -0.6], [-len / 2, hw, -0.00012, -0.5, 0.6], [len / 2, hw, -0.00012, 0.5, 0.6], [len / 2, -hw, -0.00012, 0.5, -0.6],
+    [-len * 0.28, 0, h, -0.15, 0], [len * 0.28, 0, h, 0.15, 0]];
+  for (const ch of chains) {
+    for (const w of walkChain(ch, pitch, pitch * 0.5)) {
+      const n = [w[3], w[4], w[5]], t = [w[6], w[7], w[8]], b = cross3(n, t), base = pos.length / 3;
+      for (const [a, s, e, lt, lb] of V) {
+        const q = s + side;
+        pos.push(w[0] + t[0] * a + b[0] * q + n[0] * e, w[1] + t[1] * a + b[1] * q + n[1] * e, w[2] + t[2] * a + b[2] * q + n[2] * e);
+        const v = norm3([n[0] + t[0] * lt + b[0] * lb, n[1] + t[1] * lt + b[1] * lb, n[2] + t[2] * lt + b[2] * lb]);
+        nrm.push(v[0], v[1], v[2]);
+      }
+      idx.push(base, base + 4, base + 1, base + 1, base + 4, base + 5, base + 1, base + 5, base + 2, base + 2, base + 5, base + 3,
+        base + 3, base + 5, base + 4, base + 3, base + 4, base);
+    }
+  }
+}
+
+// Welts and stitching along the digit seams, crease lines over the straighter joints, binding
+// and stitching round the back panel, the seam where the cuff is set in, the strap's edges.
+// Returns extra parts in the same frame as `part`. lod 0 leaves out the stitching.
+function sewGlove(hand, part, toLocal, lod) {
+  const f = hand.pattern(part, toLocal);
+  const tinted = (c, rough, amp) => (x, y, z, nx, ny, nz, o) => {
+    const n = 1 + (vnoise(x * 420, y * 420, z * 420) - 0.5) * amp;
+    o[0] = c[0] * n; o[1] = c[1] * n; o[2] = c[2] * n; o[3] = rough; o[4] = 0;
+  };
+  const blank = () => ({ pos: [], nrm: [], idx: [] });
+  const welts = blank(), threads = blank(), lines = blank(), tapes = blank(), lips = blank();
+  const welt = [[-0.0009, -0.00025], [0, 0.00048], [0.0009, -0.00025]];
+  const stitch = { pitch: 0.0034, len: 0.0023, hw: 0.00042, h: 0.00034 };
+  const line = [[-0.00034, 0.00012], [0.00034, 0.00012]];
+  for (let i = 0; i < 5; i++) {
+    for (const lv of [-0.77, 0.77]) {
+      const ch = isoChains(part, f.fq[i], lv);
+      stripAlong(ch, welt, 0.0026, welts);
+      // the stitch row sits on the back of the digit, inboard of the welt
+      if (lod > 0) stitchAlong(ch, stitch, lv > 0 ? -0.0021 : 0.0021, threads);
+      stripAlong(isoChains(part, f.fqPalm[i], lv), welt, 0.0026, welts);
+    }
+    // the seam that closes the knuckle pad across the back of the finger
+    if (i < 4) stripAlong(isoChains(part, f.crease, i + hand.padStop), welt, 0.0026, welts);
+    // creases across the back of the joints that are not bent tight
+    const d = hand.digits[i];
+    for (let k = 0; k < 2; k++) {
+      if (d.flex[k] > 0.9) continue;
+      for (const off of [-0.0034, -0.0012, 0.0012, 0.0034]) stripAlong(isoChains(part, f.crease, i + d.seg[k + 1].s0 + off), line, 0.002, lines);
+    }
+  }
+  // back panel: leather binding tape with a stitch row on it
+  const edge = isoChains(part, f.pan, 0.0004);
+  stripAlong(edge, [[-0.0017, -0.0002], [-0.0013, 0.0005], [0.0013, 0.0005], [0.0017, -0.0002]], 0.003, tapes);
+  if (lod > 0) stitchAlong(edge, { ...stitch, h: 0.0005 + stitch.h }, 0, threads);
+  // the seam down the outer edge of the hand, where back and palm meet
+  const outer = isoChains(part, f.rim, 0);
+  stripAlong(outer, welt, 0.003, welts);
+  if (lod > 0) stitchAlong(outer, stitch, 0.0021, threads);
+  // cuff: the seam that sets it into the hand, and the edges of the strap
+  stripAlong(isoChains(part, f.join, 0.0012), welt, 0.003, welts);
+  const lip = [[-0.0006, -0.0003], [0, 0.0004], [0.0006, -0.0003]];
+  for (const sg of [-1, 1]) stripAlong(isoChains(part, f.cs, hand.strapAt + sg * hand.strapHW), lip, 0.003, lips);
+  return [paintPart(welts, tinted(WELT, 0.6, 0.5)), paintPart(threads, tinted(THREAD, 0.7, 0.3)), paintPart(lines, tinted([LEATHER[0] * 0.42, LEATHER[1] * 0.42, LEATHER[2] * 0.42], 0.7, 0.4)),
+    paintPart(tapes, tinted([LEATHER_SIDE[0] * 1.15, LEATHER_SIDE[1] * 1.15, LEATHER_SIDE[2] * 1.15], 0.55, 0.5)), paintPart(lips, tinted([0.05, 0.05, 0.055], 0.7, 0.3))]
+    .filter((p) => p.idx.length > 0);
+}
+
+// ── right hand gripping the axe head ─────────────────────────────────────
+// Cane grip: palm on top of the head, index finger down the near side of the pick and hooked
+// under it, the other three over the top and down the far side, thumb round the shaft under
+// the head.
+// R = rotation hand-local → axe frame (row-major), then translation T.
 const GRIP = (() => {
-  const R = eulerYXZ(8 * DEG, -9 * DEG, -5 * DEG);
-  // the gap between index and middle knuckles sits over the pick root
-  const anchorLocal = [-0.0205, 0.001, -0.0945], anchorAxe = [0.0, 0.7615, -0.043];
+  const R = eulerYXZ(-20 * DEG, -12 * DEG, 10 * DEG);
+  // the index knuckle rides the near top edge of the head just ahead of the shaft
+  const anchorLocal = [-0.031, 0.0, -0.092], anchorAxe = [-0.0125, 0.7625, -0.036];
   const ra = mul3(R, anchorLocal);
   const T = [anchorAxe[0] - ra[0], anchorAxe[1] - ra[1], anchorAxe[2] - ra[2]];
   const toLocal = (p) => mulT3(R, [p[0] - T[0], p[1] - T[1], p[2] - T[2]]);
-  const forearmDir = norm3([0.20, 0.80, 0.56]);
+  const forearmDir = norm3([-0.10, 0.90, 0.36]);
   const cuffDir = mulT3(R, forearmDir);
   const pose = {
     fingers: [
-      { splay: -7, shift: [-0.0045, 0, 0], curl: [78, 62, 28], drift: [-0.05, -0.10, -0.10] },
-      { splay: 3, shift: [0.0025, 0, 0], curl: [80, 64, 28], drift: [0.05, 0.10, 0.08] },
-      { splay: 6, shift: [0.0035, 0, 0.001], curl: [82, 68, 30], drift: [0.02, 0.0, -0.05] },
-      { splay: 9, shift: [0.004, 0, 0.002], curl: [84, 70, 32], drift: [0.0, -0.05, -0.1] },
+      { splay: -24, curl: [26, 56, 36], drift: [-0.08, -0.02, 0.42] },
+      { splay: 0, curl: [52, 58, 28], drift: [0.0, 0.0, 0.0] },
+      { splay: 3, curl: [62, 88, 40], drift: [0.0, 0.0, 0.0] },
+      { splay: 7, curl: [68, 88, 40], drift: [0.0, 0.0, 0.0] },
     ],
-    thumb: [[-0.012, 0.770, 0.030], [-0.031, 0.750, 0.012], [-0.033, 0.727, -0.006], [-0.026, 0.708, -0.018]].map(toLocal),
-    cuffDir, cuffPre: 0.022, cuffPost: 0.045, cuffR0: 0.033, cuffR1: 0.045, strapAt: -0.004,
+    thumb: [null, [-0.031, 0.744, 0.012], [-0.029, 0.720, -0.008], [-0.017, 0.702, -0.024]].map((p) => (p ? toLocal(p) : [-0.028, -0.010, -0.024])),
+    cuffDir, cuffPre: 0.016, cuffPost: 0.070, cuffTuck: 0.012, cuffR0: 0.0305, cuffR1: 0.0355, strapAt: 0.012,
   };
   const wrist = [T[0] + forearmDir[0] * pose.cuffPost, T[1] + forearmDir[1] * pose.cuffPost, T[2] + forearmDir[2] * pose.cuffPost];
   return { R, T, pose, wrist, forearmDir };
@@ -803,17 +1141,25 @@ export function buildGloveOnAxe() {
     const p = mul3(R, q);
     for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], p[a] + T[a] - q[3] - 0.006); mx[a] = Math.max(mx[a], p[a] + T[a] + q[3] + 0.006); }
   }
+  const toLocal = (x, y, z, o, dir) => {
+    const px = dir ? x : x - T[0], py = dir ? y : y - T[1], pz = dir ? z : z - T[2];
+    o[0] = R[0] * px + R[3] * py + R[6] * pz; o[1] = R[1] * px + R[4] * py + R[7] * pz; o[2] = R[2] * px + R[5] * py + R[8] * pz;
+  };
+  const l = [0, 0, 0], ln = [0, 0, 0];
   const field = (x, y, z) => {
-    const px = x - T[0], py = y - T[1], pz = z - T[2];
-    const d = hand.sdf(R[0] * px + R[3] * py + R[6] * pz, R[1] * px + R[4] * py + R[7] * pz, R[2] * px + R[5] * py + R[8] * pz);
-    return Math.max(d, 0.0012 - axeClearance(x, y, z));
+    toLocal(x, y, z, l, false);
+    const d = hand.sdf(l[0], l[1], l[2]);
+    return d > 0.006 ? d : Math.max(d, 0.0012 - axeClearance(x, y, z));
   };
   const paint = (x, y, z, nx, ny, nz, o) => {
-    const px = x - T[0], py = y - T[1], pz = z - T[2];
-    hand.paint(R[0] * px + R[3] * py + R[6] * pz, R[1] * px + R[4] * py + R[7] * pz, R[2] * px + R[5] * py + R[8] * pz,
-      R[0] * nx + R[3] * ny + R[6] * nz, R[1] * nx + R[4] * ny + R[7] * nz, R[2] * nx + R[5] * ny + R[8] * nz, o);
+    toLocal(x, y, z, l, false); toLocal(nx, ny, nz, ln, true);
+    hand.paint(l[0], l[1], l[2], ln[0], ln[1], ln[2], o);
+    // contact shadow where the leather closes on the steel
+    const k = 0.45 + 0.55 * sstep(0.0012, 0.008, axeClearance(x, y, z));
+    o[0] *= k; o[1] *= k; o[2] *= k;
   };
-  return combineParts([meshSDF(field, mn, mx, 0.0028, paint)]);
+  const part = meshSDF(field, mn, mx, 0.0027, paint);
+  return combineParts([part, ...sewGlove(hand, part, toLocal, 1), transformPart(hand.buckle(), R, T)]);
 }
 
 // Relaxed left glove. Frame: origin at the wrist (cuff end), fingers hang along −Y, palm → +X.
@@ -826,13 +1172,14 @@ export function buildLeftGlove() {
       { splay: 7, curl: [42, 46, 26] },
     ],
     thumb: [[-0.026, -0.008, -0.022], [-0.048, -0.017, -0.052], [-0.054, -0.026, -0.081], [-0.050, -0.036, -0.104]],
-    cuffDir: [0, 0, 1], cuffPre: 0.018, cuffPost: 0.055, cuffR0: 0.033, cuffR1: 0.045, strapAt: 0.004,
+    cuffDir: [0, 0, 1], cuffPre: 0.016, cuffPost: 0.070, cuffTuck: 0.012, cuffR0: 0.0305, cuffR1: 0.0355, strapAt: 0.014,
   };
   const hand = makeHand(pose);
   const part = meshSDF(hand.sdf, hand.min, hand.max, 0.003, hand.paint);
+  const parts = [part, ...sewGlove(hand, part, (x, y, z, o) => { o[0] = x; o[1] = y; o[2] = z; }, 0), hand.buckle()];
   // mirror to a left hand and stand it up: (x, y, z) → (−y, z − cuffPost, x)
-  transformPart(part, [0, -1, 0, 0, 0, 1, 1, 0, 0], [0, -pose.cuffPost, 0]);
-  return combineParts([part]);
+  for (const p of parts) transformPart(p, [0, -1, 0, 0, 0, 1, 1, 0, 0], [0, -pose.cuffPost, 0]);
+  return combineParts(parts);
 }
 
 // ══════════════════════════════════════════════════════════════ BOOT ════
