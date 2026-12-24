@@ -14,6 +14,11 @@ IMP.z1 = IMP.z0 + IMP.nz * IMP.cell;
 // Built tracks, by terrain: see buildTrack().
 const BUILT = new WeakMap();
 
+// Right of the line lies the band where the axe goes in. The climber chooses each plant by the
+// height of the snow at a handful of points there, so the stamped relief of that band is left
+// as it is: what is added later (broken crust, changes to the crumbs) keeps clear of it.
+const AXE_BAND = 0.56;
+
 // Crampon point positions on the sole: [across, along] in metres, toe at +along.
 const POINTS = [
   [-0.03, -0.115], [0.03, -0.115], [-0.036, -0.055], [0.036, -0.055],
@@ -660,7 +665,8 @@ export class ImprintField {
       if (au <= a || h[j * nx + i] < -0.004) return 0;
       return au >= a + 0.12 ? 1 : sstep(a, a + 0.12, au);
     };
-    const lump = (x, z, r, hh, asp, yaw, mk) => {
+    // flat: a crumb pressed level on top, with a steep rounded side, instead of a bell.
+    const lump = (x, z, r, hh, asp, yaw, mk, flat = false) => {
       const cs = Math.cos(yaw), sn = Math.sin(yaw), R = r * Math.max(1, asp);
       const i0 = Math.max(1, Math.floor((x - R - IMP.x0) / c)), i1 = Math.min(nx - 2, Math.ceil((x + R - IMP.x0) / c));
       const j0 = Math.max(jA, Math.floor((z - R - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((z + R - IMP.z0) / c));
@@ -675,7 +681,7 @@ export class ImprintField {
           if (g <= 0) continue;
           const k = j * nx + i;
           // A pock never goes deep enough to read as part of the groove.
-          h[k] = Math.max(h[k] + g * hh * t * t * (3 - 2 * t), Math.min(h[k], -0.03));
+          h[k] = Math.max(h[k] + g * hh * (flat ? sstep(0, 0.5, t) : t * t * (3 - 2 * t)), Math.min(h[k], -0.03));
           if (mk * t * g > m[k]) m[k] = mk * t * g;
         }
       }
@@ -718,7 +724,9 @@ export class ImprintField {
         const hk = r * (0.3 + 0.35 * rnd()), asp = 1 + 0.7 * rnd(), yw = rnd() * 3.14;
         // At the start the snow right of the trench is clean: no crumbs on it.
         const zz = z + rnd() * 0.05;
-        if ((past < 0.5 || rnd() < 0.5) && !(side > 0 && wStart > 0.5)) lump(t + side * off, zz, r, hk * (1 - 0.4 * past), asp, yw, 0.25);
+        // On the crest they are chips of crust, lower than they are wide: a knob there throws a spike of shadow.
+        const clear = side < 0 || off - r * asp > AXE_BAND;
+        if ((past < 0.5 || rnd() < 0.5) && !(side > 0 && wStart > 0.5)) lump(t + side * off, zz, r, hk * (1 - (clear ? 0.6 : 0.4) * past), asp, yw, 0.25, clear && past > 0.5);
       }
       // Scattered further out, in drifts of their own.
       // None on the right shoulder of the crest: the wind keeps it clean.
@@ -729,19 +737,24 @@ export class ImprintField {
       }
       // Clods: rounded lumps of old debris along the left margin of the bank,
       // chunks packed along both banks of the crest.
+      // (Past the step the broken crust stamped below takes their place.)
       const nCl = 0.14 * wStart + 0.07 * wBank + 0.7 * wCrest * sstep(-6.2, -7.0, z);
       if (rnd() < nCl) {
         const left = rnd() < (wCrest > 0.5 ? 0.55 : 0.85), aa = 0.04 + (0.075 + 0.03 * past) * rnd() * rnd() + (rnd() < 0.12 ? 0.05 : 0);
         const off = a + aa + (wCrest > 0.5 ? (0.42 - 0.14 * past) * Math.pow(rnd(), 1.5) : 0.5 * rnd());
         const x = t + (left ? -off : off);
         // On the crest they are broken plates lying flat, not knobs.
-        if (T.rockAt(x, z) < 0.2 && (left || wStart < 0.5)) clod(x, z, aa, aa * (0.6 + 0.35 * rnd()), (rnd() - 0.5) * 3, aa * (0.55 - 0.33 * past + (0.5 - 0.25 * past) * rnd()) * (1 - 0.5 * wStart), rnd() * 1000);
-        else { rnd(); rnd(); rnd(); rnd(); }
+        if (T.rockAt(x, z) < 0.2 && (left || wStart < 0.5)) {
+          const bb = aa * (0.6 + 0.35 * rnd()), yw = (rnd() - 0.5) * 3, hh = aa * (0.55 - 0.33 * past + (0.5 - 0.25 * past) * rnd()) * (1 - 0.5 * wStart), sd = rnd() * 1000;
+          if (past < 0.5 || (!left && off - aa - 0.02 < AXE_BAND)) clod(x, z, aa, bb, yw, hh, sd);
+        } else { rnd(); rnd(); rnd(); rnd(); }
       }
       // Pocks: old holes of spike and pole, in groups beside the line on the right.
+      // None at the start (the bench there has its boot dimples) or on the bank face.
+      // They lie where the axe goes in, a hand or two from the line; further out the snow is clean.
       if (rnd() < 0.05) {
         const cx = t + a + 0.08 + 0.4 * rnd(), n = 3 + Math.floor(rnd() * 6);
-        for (let q = 0; q < n; q++) { const r = 0.02 + 0.028 * rnd(); lump(cx + (rnd() - 0.5) * 0.3, z + (rnd() - 0.5) * 0.4, r, -r * (0.5 + 0.4 * rnd()), 1, 0, 0.3); }
+        for (let q = 0; q < n; q++) { const r = 0.02 + 0.028 * rnd(), px = cx + (rnd() - 0.5) * 0.3, pz = z + (rnd() - 0.5) * 0.4, d = -r * (0.5 + 0.4 * rnd()); if (px - r - t < AXE_BAND) lump(px, pz, r, d, 1, 0, 0.3); }
       }
       // Mounds: low rounded heaps a foot or two across, old debris drifted over.
       // Up to the top of the step none within reach of the axe on the right.
@@ -749,7 +762,8 @@ export class ImprintField {
         const r = 0.07 + 0.1 * rnd(), left = rnd() < 0.5, lo = left ? a + r : (z > -6.6 ? Math.max(0.78, a + r) : a + r + 0.5);
         const x = t + (left ? -1 : 1) * (lo + (left ? 1.2 : 1.5) * rnd());
         // Hardly a swell on the wind-packed right, a heap on the left.
-        if (T.rockAt(x, z) < 0.05 && (z > -6.6 || (left && x > t - 0.75))) lump(x, z, r, r * (left ? 0.2 + 0.2 * rnd() : 0.1 + 0.1 * rnd()) * (1 - 0.5 * wStart), 1 + 0.8 * rnd(), rnd() * 3.14, 0);
+        // Nor past it: a heap on the lit margin of the strip stands in its own long shadow.
+        if (T.rockAt(x, z) < 0.05 && z > -6.6) lump(x, z, r, r * (left ? 0.2 + 0.2 * rnd() : 0.1 + 0.1 * rnd()) * (1 - 0.5 * wStart), 1 + 0.8 * rnd(), rnd() * 3.14, 0);
         else { rnd(); rnd(); rnd(); }
       }
     }
@@ -764,6 +778,10 @@ export class ImprintField {
     // Worked out on every second cell each way and spread to the rest: nothing
     // in it is finer than that, and the crisp things above are stamped cell by cell.
     const half2 = nx >> 1;
+    // The face of the bank between its foot and its lip: 1 on it, by row.
+    const faceW = (z) => sstep(-3.0, -3.45, z) * sstep(-5.9, -5.5, z);
+    const wFace = new Float32Array((IMP.nz >> 1) + 1);
+    for (let j = 0; j < IMP.nz; j += 2) wFace[j >> 1] = faceW(IMP.z0 + (j + 0.5) * c);
     const relief = (j, R) => {
       R.fill(0);
       const z = IMP.z0 + (j + 0.5) * c, t = tx[j];
@@ -803,6 +821,8 @@ export class ImprintField {
         const nb = bold * (1 - 0.92 * wCrest * sstep(0.65, 1.15, u)) * (u < 0 ? sstep(1.9, 0.8, au) : sstep(2.3, 1.0, au)) * (1 - off) * (1 - (u < 0 ? 0.75 : 0.55) * wT);
         // The taller lumps lie within a pace of the line.
         const tall = (0.045 - 0.025 * past - 0.035 * wT) * sstep(1.3, 0.45, au);
+        // Nothing below changes the band where the axe goes in (ch = 0 there).
+        const ch = u < 0 ? 1 : sstep(AXE_BAND, AXE_BAND + 0.12, u);
         if (nb > 0.02) {
           // Mounds pressed together: rounded tops, creases between.
           const mo = noise2(x * 3.6 + 7.1, z * 3.6 - 1.9);
@@ -820,32 +840,39 @@ export class ImprintField {
               const tt = 1 - (dx * dx + dz * dz) / (rad * rad);
               if (tt > 0) { const v = (0.009 + tall * (id - 0.22) * (id - 0.22)) * tt * (1.6 - 0.6 * tt); if (v > top) top = v; }
             }
-            r += nb * cov * top;
+            // Past the step the margins of the strip are broken crust (stamped below), not lumps.
+            r += nb * cov * top * (1 - 0.7 * past * ch);
           }
         }
         if (past > 0) {
           // The margins of the strip on the crest: trodden debris frozen into
           // pads a foot across, each a little higher or lower than the next.
           const sz = past * sstep(0.24, 0.4, au) * sstep(1.05, 0.7, au);
-          if (sz > 0.02) r += sz * (0.075 * pads(x, z, 0.27, 0.33, 23) - 0.03);
+          // (Level on top, with steep rounded edges: a cushion in this sun throws a pointed shadow.)
+          if (sz > 0.02) r += sz * (ch < 1 ? (1 - ch) * (0.075 * pads(x, z, 0.27, 0.33, 23) - 0.03) : 0) + sz * (ch > 0 ? ch * (0.05 * pads(x, z, 0.27, 0.33, 23, 0.35) - 0.022) : 0);
           // The pillows beyond: wind-packed, with low swells a foot or two long.
           // Over them the wind crust lies in broad plates with curved edges, a finger thick.
           if (off > 0.02) { const sw = noise2(x * 3.1 + 2.7, z * 2.3 - 6.1); r += off * (0.012 * ((sw < 0 ? -sw : sw) - 0.25) + 0.014 * (pads(x, z, 0.5, 0.62, 41, 0.6) - 0.45)); }
         }
         // Up the steep bank the wind-packed snow shows its layers: faint
         // ledges along the slope, a hand apart.
-        const wL = wBank > 0.05 ? wBank * sstep(-3.1, -3.5, z) * sstep(-5.6, -5.3, z) : 0;
+        // (The bank itself is done cell by cell in face(); here the steep sides of the
+        // drifts and of the crest, where the layers are further apart.)
+        const steep = Math.hypot(T._bil(T.sx, x, z), T._bil(T.sz, x, z));
+        const wL = (1 - wFace[j >> 1]) * sstep(0.32, 0.6, steep) * sstep(1.7, 1.1, steep) * ch;
         if (wL > 0.02) {
-          let ph = T.height(x, z) / 0.07 + 0.5 * noise2(x * 0.8 + 3.1, z * 0.8 - 1.7);
-          ph -= Math.floor(ph);
-          r += wL * 0.004 * ((ph < 0.25 ? ph / 0.25 : (1 - ph) / 0.75) - 0.5);
+          let ph = T.height(x, z) / 0.105 + 0.7 * noise2(x * 0.8 + 3.1, z * 0.8 - 1.7);
+          const k0 = Math.floor(ph);
+          ph -= k0;
+          r += wL * (0.004 + 0.009 * hash2(k0, 77)) * ((ph < 0.3 ? ph / 0.3 : (1 - ph) / 0.7) - 0.45);
         }
         // Sastrugi: long ridges a hand apart, each with a steep face away from the sun.
-        const sa = sstep(-0.12, 0.3, p1 + 0.25 * p2) * (u > 0 ? 1 : 0.55 + 0.45 * wCrest);
+        // Only where the snow lies back: drawn down a steep face they read as scratches.
+        const sa = sstep(-0.12, 0.3, p1 + 0.25 * p2) * (u > 0 ? 1 : 0.55 + 0.45 * wCrest) * (1 - ch * sstep(0.3, 0.55, steep));
         if (sa > 0) {
           let ph = cr * 12.5 + 2.1 * noise2(al * 0.7 + 3.3, cr * 1.9) + 0.35 * noise2(al * 2.9, cr * 5.3 + 7.7);
           ph -= Math.floor(ph);
-          r += sa * (1 + 0.8 * wBank) * (0.0035 + 0.003 * (0.5 + 0.5 * p2)) * ((ph < 0.22 ? ph / 0.22 : (1 - ph) / 0.78) - 0.45);
+          r += sa * (1 + 0.8 * wBank * (1 - ch)) * (0.0035 + 0.003 * (0.5 + 0.5 * p2)) * ((ph < 0.22 ? ph / 0.22 : (1 - ph) / 0.78) - 0.45);
         }
         // Broken wind crust: plates a hand or two across, tilted, with open joints.
         // (Hardly any on the smooth drift and bench at the start.)
@@ -888,6 +915,207 @@ export class ImprintField {
       lay(j, Ra, Ra);
       if (j < jB) lay(j + 1, Ra, Rb);
       const sw = Ra; Ra = Rb; Rb = sw;
+    }
+
+    // --- the face of the bank
+    // It is climbed in shade with the eyes a metre from it, so it is worked out
+    // cell by cell: wind-packed snow scoured into layers that follow the slope,
+    // each ending downhill in a low scarp; windows where the top layer is gone;
+    // a crust of scales a few fingers across.
+    {
+      // Where the snow lies in shade, from the approach to the lip (a coarse map,
+      // softened): there the skin of the snow is worked out too, grain by grain.
+      const SZ0 = -6.8, SZ1 = -1.0, SX = 2.6, sc = 0.08, snx = Math.ceil(2 * SX / sc) + 1, snz = Math.ceil((SZ1 - SZ0) / sc) + 1;
+      let shd = new Float32Array(snx * snz);
+      for (let q = 0; q < snz; q++) {
+        const z = SZ0 + q * sc, t = trackX(z);
+        for (let p = 0; p < snx; p++) { const x = t - SX + p * sc; shd[q * snx + p] = T.sunlit(x, T.height(x, z) + 0.03, z, 14) ? 0 : 1; }
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        const o = new Float32Array(shd.length);
+        for (let q = 0; q < snz; q++) for (let p = 0; p < snx; p++) {
+          let m = 1;
+          for (let dq = -1; dq <= 1; dq++) for (let dp = -1; dp <= 1; dp++) {
+            const qq = q + dq, pp = p + dp;
+            m = Math.min(m, qq < 0 || qq >= snz || pp < 0 || pp >= snx ? 0 : shd[qq * snx + pp]);
+          }
+          o[q * snx + p] = pass ? 0.25 * shd[q * snx + p] + 0.75 * m : m; // only well inside the shade
+        }
+        shd = o;
+      }
+      const shade = (u, z) => {
+        const fp = (u + SX) / sc, fq = (z - SZ0) / sc, p = Math.floor(fp), q = Math.floor(fq);
+        if (p < 0 || q < 0 || p >= snx - 1 || q >= snz - 1) return 0;
+        const a = fp - p, b = fq - q, k = q * snx + p;
+        return (shd[k] * (1 - a) + shd[k + 1] * a) * (1 - b) + (shd[k + snx] * (1 - a) + shd[k + snx + 1] * a) * b;
+      };
+      const j0 = Math.max(jA, Math.floor((SZ0 + 0.1 - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((-1.6 - IMP.z0) / c));
+      // The trench up the bank is wider than the steps kicked in it: a hand's
+      // breadth either side the crust is crushed and glazed by knees, shafts and
+      // sliding boots, a finger or two below the snow beside it, its edge ragged.
+      // (Nothing nearer the line than MARGIN_IN: the kicked steps are as they were.)
+      const MARGIN_IN = 0.2;
+      for (let j = j0; j <= j1; j++) {
+        const z = IMP.z0 + (j + 0.5) * c, t = tx[j], row = j * nx, wm = sstep(-2.2, -2.9, z) * sstep(-6.4, -5.9, z);
+        if (wm <= 0) continue;
+        for (let side = -1; side <= 1; side += 2) {
+          const edge = 0.255 + 0.04 * noise2(z * 2.3 + side * 7.1, 3.3) + 0.018 * noise2(z * 7.7, 5.1 + side);
+          const iA = Math.floor((t + side * (side < 0 ? edge : MARGIN_IN) - IMP.x0) / c), iB = Math.ceil((t + side * (side < 0 ? MARGIN_IN : edge) - IMP.x0) / c);
+          for (let i = Math.max(1, iA); i <= Math.min(nx - 2, iB); i++) {
+            const x = IMP.x0 + (i + 0.5) * c, au = side * (x - t);
+            if (au <= MARGIN_IN) continue;
+            const w = wm * sstep(MARGIN_IN, MARGIN_IN + 0.025, au) * sstep(edge, edge - 0.035, au);
+            if (w <= 0) continue;
+            // Only where the snow beside the trench lies level: a rim of spoil or a hole stays as it is.
+            const k = row + i, cur = h[k], lv = cur < 0 ? sstep(-0.03, -0.012, cur) : sstep(0.03, 0.012, cur);
+            if (lv <= 0) continue;
+            const d = -(0.011 + 0.013 * pads(x, z, 0.085, 0.11, 41, 0.3)) * w * lv;
+            if (d < cur) h[k] = d;
+            if (0.9 * w * lv > m[k]) m[k] = 0.9 * w * lv;
+          }
+        }
+      }
+      for (let j = j0; j <= j1; j++) {
+        // (The lip above the face is nearly smooth: wind-packed, not scoured.)
+        const z = IMP.z0 + (j + 0.5) * c, t = tx[j], a = keep[j], row = j * nx, top = 1 - 0.8 * sstep(-4.9, -5.4, z), wz = faceW(z) * top;
+        const iA = Math.max(2, Math.floor((t - 2.3 - IMP.x0) / c)), iB = Math.min(nx - 3, Math.ceil((t + 2.5 - IMP.x0) / c));
+        for (let i = iA; i <= iB; i++) {
+          const x = IMP.x0 + (i + 0.5) * c, u = x - t, au = u < 0 ? -u : u;
+          if (au <= a) continue;
+          const cur = h[row + i];
+          if (cur < -0.004 && au < a + 0.3) continue; // a print, an axe hole
+          let side = (u < 0 ? sstep(2.3, 1.7, au) : sstep(2.5, 1.9, au)) * (au >= a + 0.12 ? 1 : sstep(a, a + 0.12, au));
+          if (u > 0.6) { const rk = T.rockAt(x, z); if (rk > 0) side *= Math.max(0, 1 - rk * 3); }
+          if (side <= 0) continue;
+          // (Not on the approach, which is seen from a distance.)
+          const ws = side * shade(u, z) * sstep(-1.6, -2.4, z) * top;
+          if (ws > 0) {
+            // The scales the crust breaks into, a few fingers across, with open joints.
+            worley(x / 0.047 + 2.5, z / 0.058 - 6.5, w3);
+            const jn = w3[1] - w3[0];
+            h[row + i] = cur + ws * ((w3[2] - 0.5) * 0.011 * sstep(0, 0.2, jn) - 0.005 * sstep(0.14, 0, jn));
+          }
+          const g = wz * side;
+          if (g <= 0) continue;
+          const cur2 = h[row + i];
+          // Layers: every one its own thickness, strong in places and faint in others.
+          const ph = T.height(x, z) / 0.078 + 1.5 * noise2(x * 0.8 + 3.1, z * 0.8 - 1.7) + 0.3 * noise2(x * 2.9 + 1.3, z * 2.9 + 5.5);
+          const k0 = Math.floor(ph), f = ph - k0, ak = hash2(k0, 77);
+          const patch = 0.25 + 0.75 * sstep(-0.3, 0.3, noise2(x * 1.3 - 4.4, z * 1.3 + 8.1));
+          let r = (0.004 + 0.02 * ak * ak) * patch * ((f < 0.2 ? sstep(0, 0.2, f) : 1 - (f - 0.2) / 0.8) - 0.45);
+          // Thin sheets within each layer.
+          // (They come and go, and wander: never a run of even lines.)
+          let f2 = ph * 2.1 + 1.1 * noise2(x * 2.3 - 2.2, z * 2.3 + 0.7) + 0.35 * noise2(x * 7.1 + 5.2, z * 7.1 - 3.3);
+          f2 -= Math.floor(f2);
+          r += 0.008 * sstep(-0.35, 0.25, noise2(x * 1.7 + 31.3, z * 2.6 - 17.1)) * ((f2 < 0.25 ? f2 / 0.25 : (1 - f2) / 0.75) - 0.5);
+          // Windows scoured through the top layer, and here and there through the next.
+          const wn = noise2(x * 1.9 + 11.3, z * 1.5 - 4.9) + 0.3 * noise2(x * 5.3 - 2.2, z * 5.3 + 7.1);
+          if (wn > 0.16) r -= 0.016 * sstep(0.16, 0.2, wn) + 0.013 * sstep(0.46, 0.5, wn);
+          const v = cur2 + g * r;
+          h[row + i] = v < -0.03 && v < cur2 ? Math.min(cur2, -0.03) : v;
+        }
+      }
+    }
+
+    // --- broken wind crust
+    // Plates and blocks a hand to a forearm across, level on top, tilted, lying
+    // over each other, each with a steep rounded edge. Under the low sun their
+    // tops are lit and their edges throw short blunt shadows.
+    const plate = (x, z, a, b, yaw, hh, ta, tb, edge, sd, mk, wob = 0.1, wf = 1.4 / a) => {
+      const cs = Math.cos(yaw), sn = Math.sin(yaw), R = Math.hypot(a, b) * (1 + wob) + 0.02;
+      const i0 = Math.max(1, Math.floor((x - R - IMP.x0) / c)), i1 = Math.min(nx - 2, Math.ceil((x + R - IMP.x0) / c));
+      const j0 = Math.max(jA, Math.floor((z - R - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((z + R - IMP.z0) / c));
+      // It lies on the snow as it was before any plate (where two overlap, the higher
+      // shows), and on the lowest of it: not perched on a clod.
+      const gAt = (qx, qz) => ground[(Math.floor((qz - IMP.z0) / c) - jG) * nx + Math.floor((qx - IMP.x0) / c)];
+      const ex = 0.6 * a * cs, ez = 0.6 * a * sn, fx = -0.6 * b * sn, fz = 0.6 * b * cs;
+      const base = Math.min(gAt(x, z), gAt(x + ex, z + ez), gAt(x - ex, z - ez), gAt(x + fx, z + fz), gAt(x - fx, z - fz)), mn = Math.min(a, b);
+      const k1 = 0.55 + 0.4 * hash2(sd * 977 + 3, 11), k2 = 0.55 + 0.4 * hash2(sd * 977 + 7, 23);
+      for (let j = j0; j <= j1; j++) {
+        const pz = IMP.z0 + (j + 0.5) * c, t = tx[j], kp = keep[j];
+        for (let i = i0; i <= i1; i++) {
+          const px = IMP.x0 + (i + 0.5) * c, dx = px - x, dz = pz - z;
+          const p = dx * cs + dz * sn, q = -dx * sn + dz * cs;
+          // Its outline is bent: no edge of it is straight.
+          const e = roundE(p / a, q / b, k1, k2) + wob * noise2(px * wf + sd, pz * wf - sd);
+          if (e >= 1) continue;
+          const u = px - t, au = u < 0 ? -u : u;
+          if (au <= kp || (u > 0 && u < AXE_BAND)) continue;
+          const k = j * nx + i, cur = h[k];
+          if (cur < -0.004 && au < kp + 0.25) continue;
+          const top = base + hh + ta * p + tb * q;
+          if (top <= cur) continue;
+          const w = sstep(0, edge, (1 - e) * mn) * (au >= kp + 0.06 ? 1 : sstep(kp, kp + 0.06, au));
+          h[k] = lerp(cur, top, w);
+          if (mk * w > m[k]) m[k] = mk * w;
+        }
+      }
+    };
+    const jG = Math.max(jA, Math.floor((zEnd - IMP.z0) / c));
+
+    // --- wind crust on the crest
+    // Past the step the wind has scoured the packed snow into sheets that lie
+    // over each other like shingles: each ends in a scarp a finger or two high,
+    // and the scarps wander. Those that face away from the sun throw a line of
+    // shadow; the others catch the light.
+    {
+      // (Along the first paces of the crest only: further on they are too fine to be seen from the line.)
+      const j0 = Math.max(jG, Math.floor((-14.6 - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((-6.2 - IMP.z0) / c));
+      for (let j = j0; j <= j1; j++) {
+        const z = IMP.z0 + (j + 0.5) * c, t = tx[j], a = keep[j], row = j * nx;
+        const on = sstep(-6.2, -7.0, z) * sstep(zEnd + 0.2, zEnd + 1.2, z) * (1 - 0.65 * sstep(-9.5, -10.5, z)) * sstep(-14.5, -13.3, z);
+        if (on <= 0) continue;
+        const rocky = Math.abs(z - ROUTE.outcropZ) < 3.2;
+        const iA = Math.max(2, Math.floor((t - 2.0 - IMP.x0) / c)), iB = Math.min(nx - 3, Math.ceil((t + 2.2 - IMP.x0) / c));
+        for (let i = iA; i <= iB; i++) {
+          const x = IMP.x0 + (i + 0.5) * c, u = x - t, au = u < 0 ? -u : u;
+          if (au <= a || (u > 0 && u < AXE_BAND)) continue;
+          const cur = h[row + i];
+          if (cur < -0.004 && au < a + 0.25) continue;
+          let g = on * (u < 0 ? sstep(1.35, 0.85, au) * (au >= a + 0.1 ? 1 : sstep(a, a + 0.1, au)) : sstep(2.2, 1.6, au) * sstep(AXE_BAND, AXE_BAND + 0.1, u));
+          if (rocky && g > 0) { const rk = T.rockAt(x, z); if (rk > 0) g *= Math.max(0, 1 - rk * 3); }
+          if (g <= 0) continue;
+          const n = noise2(x * 1.7 + 21.3, z * 1.4 - 9.1), n2 = noise2(x * 4.9 - 3.3, z * 4.9 + 6.6);
+          const tt = 5.5 * n + 1.5 * n2 + 1.6 * (0.906 * x + 0.423 * z);
+          const k0 = Math.floor(tt), f = tt - k0;
+          // Strong in places, faint in others; every sheet its own thickness.
+          // Thicker beside the strip; on the open drifts hardly more than a line.
+          const amp = (0.002 + (0.006 + 0.012 * sstep(0.95, 0.55, au)) * hash2(k0, 131)) * (0.45 + 0.55 * sstep(-0.3, 0.2, n2 - n));
+          h[row + i] = cur + g * amp * ((f < 0.15 ? sstep(0, 0.15, f) : 1 - (f - 0.15) / 0.85) - 0.45);
+        }
+      }
+    }
+    const ground = h.slice(jG * nx, (Math.min(jB, Math.ceil((-3.0 - IMP.z0) / c)) + 1) * nx);
+    const rc = makeRng(seed * 7477 + 5);
+    // Beside the groove up the bank: what the boots have broken out of its edge,
+    // mostly on the left.
+    for (let z = -3.25; z > -5.75; z -= 0.02) {
+      const j = Math.floor((z - IMP.z0) / c), t = tx[j], a = keep[j];
+      const r1 = rc(), r2 = rc(), r3 = rc(), r4 = rc(), r5 = rc(), r6 = rc(), r7 = rc();
+      const left = r2 < 0.8;
+      if (r1 > (left ? 0.45 : 0.15) * (1 - 0.8 * sstep(-4.9, -5.4, z))) continue; // few on the lip
+      const pa = 0.025 + 0.06 * r3 * r3 + (r4 < 0.1 ? 0.04 : 0), pb = pa * (0.55 + 0.4 * r5), R = Math.hypot(pa, pb);
+      const off = (left ? a : Math.max(a, AXE_BAND)) + R + (left ? 0.45 : 0.35) * r6 * r6;
+      const x = t + (left ? -off : off);
+      if (T.rockAt(x, z) > 0.05) continue;
+      plate(x, z, pa, pb, (r7 - 0.5) * 3.1, Math.min(0.05, 0.012 + pa * (0.25 + 0.4 * r4)), 0.3 * (r5 - 0.5), 0.3 * (r6 - 0.5), 0.01 + 0.006 * r1, r7 * 1000, 0.2);
+    }
+    // On the crest past the step.
+    for (let z = -6.3; z > zEnd + 0.3; z -= 0.02) {
+      const j = Math.floor((z - IMP.z0) / c), t = tx[j], a = keep[j];
+      // (Most broken in the first paces past the step; further on a third of it.)
+      const on = sstep(-6.3, -7.0, z) * sstep(zEnd + 0.3, zEnd + 1.2, z) * (1 - 0.65 * sstep(-9.5, -10.5, z));
+      // The margins of the trodden strip: blocks of broken crust, thick, tilted, crowded.
+      for (let side = -1; side <= 1; side += 2) {
+        const r1 = rc(), r2 = rc(), r3 = rc(), r4 = rc(), r5 = rc(), r6 = rc(), r7 = rc();
+        if (r1 > 0.55 * on) continue;
+        const pa = r2 < 0.15 ? 0.1 + 0.05 * r3 : 0.035 + 0.05 * r3, pb = pa * (0.55 + 0.4 * r4), R = Math.hypot(pa, pb);
+        // (Near the strip: alone on the open drift a plate is a disc with a hooked shadow.)
+        const off = (side < 0 ? a : Math.max(a, AXE_BAND)) + 0.75 * R + 0.3 * Math.pow(r5, 1.5);
+        const x = t + side * off;
+        if (T.rockAt(x, z) > 0.05) continue;
+        plate(x, z, pa, pb, (r6 - 0.5) * 3.1, Math.min(0.09, 0.02 + pa * (0.35 + 0.5 * r7)), 0.7 * (r4 - 0.5), 0.7 * (r7 - 0.5), 0.01 + 0.008 * r2, r6 * 1000, 0.3);
+      }
     }
   }
 
