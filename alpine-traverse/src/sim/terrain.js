@@ -155,9 +155,9 @@ function profile(u, z, ut) {
 const FORMS = (() => {
   const rng = makeRng(9051);
   const L = [];
-  const add = (u, z, a, b, c, yawDeg, h, top = 0.8, warp = 0.1, kind = 0, bow = 0) => {
+  const add = (u, z, a, b, c, yawDeg, h, top = 0.8, warp = 0.1, kind = 0) => {
     const yaw = yawDeg * DEG;
-    L.push({ x: trackX(z) + u, z, ia: 1 / a, ib: 1 / b, ic: 1 / c, sn: Math.sin(yaw), cs: Math.cos(yaw), h, top, warp, kind, bow: b < c ? -bow : bow, seed: 1.7 + L.length * 3.31, r: Math.max(a, b, c) + warp + 0.05 + Math.abs(bow) });
+    L.push({ x: trackX(z) + u, z, ia: 1 / a, ib: 1 / b, ic: 1 / c, sn: Math.sin(yaw), cs: Math.cos(yaw), h, top, warp, kind, seed: 1.7 + L.length * 3.31, r: Math.max(a, b, c) + warp + 0.05 });
   };
   // Start, right of the trench: the pillow the axe stands in, the scoop below
   // it, and low dunes on the bench.
@@ -200,7 +200,7 @@ const FORMS = (() => {
     }
   };
   // Those the film shows close: z, u, a, b, c, yaw, h, top, lobes.
-  const HR = [[-7.15, 1.12, 0.85, 0.55, 0.75, -10, 0.5, 1, 0], [-8.8, 1.12, 0.75, 0.5, 0.62, 8, 0.72, 0.8, 1], [-11.05, 1.05, 0.62, 0.44, 0.55, -6, 0.6, 0.8, 1], [-14.2, 1.15, 0.8, 0.52, 0.7, -12, 0.64, 0.85, 1]];
+  const HR = [[-7.15, 1.0, 0.85, 0.44, 0.8, -10, 0.5, 1, 0], [-8.8, 0.98, 0.75, 0.4, 0.7, 8, 0.7, 0.8, 1], [-11.05, 0.95, 0.62, 0.38, 0.6, -6, 0.46, 0.8, 1], [-14.2, 1.0, 0.8, 0.42, 0.78, -12, 0.5, 0.85, 1]];
   const HL = [[-7.3, -1.1, 0.9, 0.7, 0.62, 12, 0.3, 0.95, 0], [-8.25, -0.8, 0.42, 0.42, 0.34, -8, 0.22, 0.8, 0], [-10.05, -0.8, 0.6, 0.38, 0.38, 6, 0.4, 0.8, 1], [-12.1, -0.78, 0.5, 0.34, 0.34, -10, 0.32, 0.8, 0], [-13.4, -0.76, 0.4, 0.3, 0.3, 14, 0.24, 0.85, 0]];
   for (const f of HR) lobed(f[1], f[0], f[2], f[3], f[4], f[5], f[6], f[7], f[8]);
   for (const f of HL) lobed(f[1], f[0], f[2], f[3], f[4], f[5], f[6], f[7], f[8]);
@@ -209,7 +209,7 @@ const FORMS = (() => {
     if (hero) { z = hero[0] - hero[2] - rng.range(0.25, 0.6); continue; }
     if (z < big) {
       const a = rng.range(0.55, 0.8);
-      lobed(rng.range(1.0, 1.2), z - a, a, rng.range(0.42, 0.52), rng.range(0.5, 0.7), rng.range(-15, 15), rng.range(0.5, 0.7), rng.range(0.75, 0.9), rng() < 0.6 ? 1 : 0);
+      lobed(rng.range(0.92, 1.08), z - a, a, rng.range(0.36, 0.44), rng.range(0.55, 0.75), rng.range(-15, 15), rng.range(0.5, 0.7), rng.range(0.75, 0.9), rng() < 0.6 ? 1 : 0);
       z -= 2 * a + rng.range(0.3, 0.7);
       big = z - rng.range(1.6, 2.6);
       continue;
@@ -304,7 +304,8 @@ function crestBanks(x, z, au, side, lo) {
   if (outer <= 0) return 0;
   // Knee high, more or less: the sun is 16 degrees up and the strip a metre wide.
   // Its crest rises and falls in scallops a metre long.
-  return outer * Math.max(0.2, 0.34 + 0.15 * noise2(z * 1.05 + 3.1, 9.7) + 0.03 * noise2(x * 1.7 + 1.9, z * 1.7));
+  // Further along it is lower, and the sun reaches the left half of the strip.
+  return outer * (1 - 0.3 * sstep(-10.2, -12, z)) * Math.max(0.16, 0.3 + 0.14 * noise2(z * 1.05 + 3.1, 9.7) + 0.03 * noise2(x * 1.7 + 1.9, z * 1.7));
 }
 
 // The trodden strip on the crest, either side of the line itself: old debris
@@ -329,6 +330,9 @@ function snowForms(x, z, ut) {
   if (open <= 0) return 0;
   const rest = 1 - 0.65 * sstep(-21.6, -23.2, z) * sstep(-29.0, -26.6, z);
   let h = formsAt(x, z);
+  // Away from the line the snow rolls gently, a few degrees either way over
+  // a metre or less: under a sun this low that alone models it.
+  if (au > 0.45) h += sstep(0.45, 0.8, au) * (0.03 * noise2(x * 1.3 + 5.5, z * 1.3 - 2.2) + 0.018 * noise2(x * 2.6 - 1.1, z * 2.6 + 7.3));
   // On the crest the trodden line lies between broken banks of uneven height,
   // which run out into the smooth right shoulder and stop at the left lip.
   const wc = sstep(-5.5, -6.7, z) * sstep(-37, -31, z);

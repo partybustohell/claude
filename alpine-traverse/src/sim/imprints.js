@@ -369,7 +369,7 @@ export class ImprintField {
             // Cracked crust on the floor of the trench, under the loose slabs.
             worley(x / 0.25 + 40, z / 0.25 + 40, w3);
             const crack = sstep(0.0, 0.16, w3[1] - w3[0]);
-            floor += wStart * (1 - wT) * ((w3[2] * 0.035 - 0.01) * crack + 0.03 * noise2(x * 7, z * 7) + 0.012 * noise2(x * 23, z * 23));
+            floor += wStart * ((w3[2] * 0.035 - 0.01) * crack + 0.03 * noise2(x * 7, z * 7) + 0.012 * noise2(x * 23, z * 23));
             // In the bays the floor rises to the left, paved like the shelf.
             if (wT > 0 && u < -0.2) { const o = sstep(0.2, 0.26, -u); floor = floor * (1 - wT * 0.45 * sstep(0.2, 0.4, -u)) + wT * o * (0.05 * pads(x, z, 0.2, 0.26, 31, 0.3) - 0.015); }
           }
@@ -400,7 +400,7 @@ export class ImprintField {
             // The shelf: old slabs trodden flat, each a hand or two across and a
             // little higher or lower than the next; its outer lip is worn round.
             shelf = sstep(0.09, -0.085, -uu - halfL);
-            if (shelf > 0) rim = lerp(rim, -(0.07 + 0.02 * noise2(z * 1.1 + 8.8, x * 1.3)) + 0.06 * pads(x, z, 0.2, 0.26, 31, 0.3) - 0.02 + 0.006 * noise2(x * 9, z * 9), shelf * wT);
+            if (shelf > 0) rim = lerp(rim, -(0.115 + 0.02 * noise2(z * 1.1 + 8.8, x * 1.3)) + 0.055 * pads(x, z, 0.2, 0.26, 31, 0.3) - 0.02 + 0.006 * noise2(x * 9, z * 9), shelf * wT);
           } else if (gap > 0) rim -= gap * sstep(0.42, 0.27, u);
         }
         this.h[k] = endFade * (inside * floor + (1 - inside) * rim);
@@ -430,13 +430,15 @@ export class ImprintField {
       const tip = big ? 0.45 : 1;
       // Those clear of the line have lain out a season: their corners are gone.
       const rd = left && off - Math.hypot(a, b) - 0.03 > 0.19;
-      this.stampBlock(trackX(z) + (left ? -off : off), z, a, b, deco.range(-1.5, 1.5), h, tip * deco.range(-0.45, 0.45), tip * deco.range(-0.5, 0.5), deco() * 1000, rd ? 0.03 : 0.016, undefined, rd);
+      // They lie on the shelf, not across it from the lip.
+      const sx = trackX(z) + (left ? -off : off);
+      this.stampBlock(sx, z, a, b, deco.range(-1.5, 1.5), rd ? 0.5 * h : h, tip * deco.range(-0.45, 0.45), tip * deco.range(-0.5, 0.5), deco() * 1000, rd ? 0.03 : 0.016, rd ? Math.min(this.offset(sx, z), this.offset(sx + 0.8 * a, z), this.offset(sx + 0.4 * a, z)) : undefined, rd);
       z -= deco.range(0.04, 0.22) * (1 + 1.5 * (1 - wS));
     }
     // A few chunks along the ragged left margin of the bank.
     for (let z = -3.2; z > -5.4; z -= deco.range(0.15, 0.55)) {
       const a = deco.range(0.05, 0.13);
-      this.stampBlock(trackX(z) - deco.range(0.16 + a, 0.5), z, a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), deco.range(0.035, 0.09), deco.range(-0.3, 0.3), deco.range(-0.3, 0.3), deco() * 1000, 0.022);
+      this.stampBlock(trackX(z) - deco.range(0.16 + a, 0.5), z, a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), deco.range(0.035, 0.09), deco.range(-0.3, 0.3), deco.range(-0.3, 0.3), deco() * 1000, 0.03, undefined, true);
     }
 
     // Older prints, half filled in: they overlap the line in no order.
@@ -481,7 +483,7 @@ export class ImprintField {
       const a = deco.range(0.09, 0.17);
       if (wStart > 0.5) this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.06, 0.06), a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), 0, deco.range(-0.12, 0.12), deco.range(-0.12, 0.12), deco() * 1000, 0.016, lvl);
       // Up the bank and on the crest the fill is drifted crumbs, no higher than the floor of the groove.
-      else this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.08, 0.08), a * 0.8, a * deco.range(0.5, 0.8), deco.range(-1.5, 1.5), 0, deco.range(-0.08, 0.08), deco.range(-0.08, 0.08), deco() * 1000, 0.05, Math.min(lvl, -0.07 * (1 - wStart) + 0.02 * sstep(-5.0, -5.9, z)));
+      else this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.08, 0.08), a * 0.8, a * deco.range(0.5, 0.8), deco.range(-1.5, 1.5), 0, deco.range(-0.08, 0.08), deco.range(-0.08, 0.08), deco() * 1000, 0.05, Math.min(lvl, -0.07 * (1 - wStart) + 0.02 * sstep(-5.0, -5.9, z)), true);
     }
     // Trampled stopping place.
     for (let n = 0; n < 26; n++) {
@@ -542,7 +544,8 @@ export class ImprintField {
       const size = 0.008 + 0.018 * q * q + (deco() < 0.1 ? deco.range(0.006, 0.018) : 0);
       const d = { x: tx + s * off, z: z + deco.range(-0.02, 0.02), s: size, seed: deco() };
       // Only where the sun reaches: a free crumb in the shade reads as a dark speck.
-      if (T.sunlit(d.x, this.surface(d.x, d.z) + 0.03, d.z, 12)) this.debris.push(d);
+      // None on the clean bench right of the trench at the start.
+      if (!(s > 0 && wStart > 0.5) && T.sunlit(d.x, this.surface(d.x, d.z) + 0.03, d.z, 12)) this.debris.push(d);
     }
     if (fresh) BUILT.set(this.terrain, this._keep(seed));
     this._mark(0, 0, IMP.nx - 1, IMP.nz - 1);
@@ -627,7 +630,7 @@ export class ImprintField {
           // Along the margins: what each boot has shouldered aside.
           // Broken plates, wider than they are high: a knob in this sun throws a spike of shadow.
           const big = r5 < 0.4, a = big ? 0.085 + 0.075 * r6 : 0.05 + 0.04 * r6;
-          clod(t + side * (hw + (r7 - 0.35) * 0.2 + a * 0.3), z, a, a * (0.6 + 0.35 * r8), (r9 - 0.5) * 3, a * (0.4 + 0.35 * r8), a * 0.35, r9 * 1000);
+          clod(t + side * (hw + (r7 - 0.35) * 0.2 + a * 0.3), z, a, a * (0.6 + 0.35 * r8), (r9 - 0.5) * 3, a * (0.4 + 0.35 * r8), a * 0.75, r9 * 1000);
         } else {
           // Between the prints: crumbs and knobs, trodden half flat on the line itself.
           const r = 0.03 + 0.05 * r6 * r6, u = (r7 * 2 - 1) * (hw + 0.05);
@@ -713,15 +716,15 @@ export class ImprintField {
         const side = rnd() < 0.58 ? -1 : 1, q = rnd(), r = 0.016 + 0.045 * q * q * q + (rnd() < 0.08 ? 0.03 : 0);
         const off = a + r + (side > 0 ? 0.55 - 0.25 * wCrest : 0.55 - 0.25 * past) * Math.pow(rnd(), 1.8);
         const hk = r * (0.3 + 0.35 * rnd()), asp = 1 + 0.7 * rnd(), yw = rnd() * 3.14;
-        // At the start the snow right of the trench is clean but for a crumb here and there.
+        // At the start the snow right of the trench is clean: no crumbs on it.
         const zz = z + rnd() * 0.05;
-        if ((past < 0.5 || rnd() < 0.5) && !(side > 0 && wStart > 0.5 && hash2(z * 913.7 + n, 7.3) < 0.85)) lump(t + side * off, zz, r, hk * (1 - 0.4 * past), asp, yw, 0.25);
+        if ((past < 0.5 || rnd() < 0.5) && !(side > 0 && wStart > 0.5)) lump(t + side * off, zz, r, hk * (1 - 0.4 * past), asp, yw, 0.25);
       }
       // Scattered further out, in drifts of their own.
       // None on the right shoulder of the crest: the wind keeps it clean.
       {
         const x = t + (rnd() * 2 - 1) * 2.3, zz = z + rnd() * 0.05, r = 0.02 + 0.05 * rnd() * rnd();
-        if (noise2(x * 0.9 + 31.7, zz * 0.9 - 8.3) + 0.35 * rnd() > 0.28 && (x - t < 0.7 || wCrest < 0.5) && (past < 0.5 || Math.abs(x - t) < 0.6)) lump(x, zz, r, r * (0.18 + 0.25 * rnd()), 1 + rnd(), rnd() * 3.14, 0);
+        if (noise2(x * 0.9 + 31.7, zz * 0.9 - 8.3) + 0.35 * rnd() > 0.28 && (x - t < 0.7 || wCrest < 0.5) && (past < 0.5 || Math.abs(x - t) < 0.6)) lump(x, zz, r * (1 + 0.8 * wStart), r * (0.18 + 0.25 * rnd()) * (1 - 0.5 * wStart), 1 + rnd(), rnd() * 3.14, 0); // at the start broad and low: part of the surface
         else { rnd(); rnd(); rnd(); }
       }
       // Clods: rounded lumps of old debris along the left margin of the bank,
@@ -732,7 +735,7 @@ export class ImprintField {
         const off = a + aa + (wCrest > 0.5 ? (0.42 - 0.14 * past) * Math.pow(rnd(), 1.5) : 0.5 * rnd());
         const x = t + (left ? -off : off);
         // On the crest they are broken plates lying flat, not knobs.
-        if (T.rockAt(x, z) < 0.2 && (left || wStart < 0.5)) clod(x, z, aa, aa * (0.6 + 0.35 * rnd()), (rnd() - 0.5) * 3, aa * (0.55 - 0.33 * past + (0.5 - 0.25 * past) * rnd()), rnd() * 1000);
+        if (T.rockAt(x, z) < 0.2 && (left || wStart < 0.5)) clod(x, z, aa, aa * (0.6 + 0.35 * rnd()), (rnd() - 0.5) * 3, aa * (0.55 - 0.33 * past + (0.5 - 0.25 * past) * rnd()) * (1 - 0.5 * wStart), rnd() * 1000);
         else { rnd(); rnd(); rnd(); rnd(); }
       }
       // Pocks: old holes of spike and pole, in groups beside the line on the right.
@@ -746,9 +749,15 @@ export class ImprintField {
         const r = 0.07 + 0.1 * rnd(), left = rnd() < 0.5, lo = left ? a + r : (z > -6.6 ? Math.max(0.78, a + r) : a + r + 0.5);
         const x = t + (left ? -1 : 1) * (lo + (left ? 1.2 : 1.5) * rnd());
         // Hardly a swell on the wind-packed right, a heap on the left.
-        if (T.rockAt(x, z) < 0.05 && (z > -6.6 || (left && x > t - 0.75))) lump(x, z, r, r * (left ? 0.2 + 0.2 * rnd() : 0.1 + 0.1 * rnd()), 1 + 0.8 * rnd(), rnd() * 3.14, 0);
+        if (T.rockAt(x, z) < 0.05 && (z > -6.6 || (left && x > t - 0.75))) lump(x, z, r, r * (left ? 0.2 + 0.2 * rnd() : 0.1 + 0.1 * rnd()) * (1 - 0.5 * wStart), 1 + 0.8 * rnd(), rnd() * 3.14, 0);
         else { rnd(); rnd(); rnd(); }
       }
+    }
+
+    // Boot dimples on the bench right of the trench at the start: someone has stood here.
+    for (let q = 0; q < 9; q++) {
+      const z = 0.9 - 0.33 * q + 0.2 * (hash2(q * 7.1, 3.3) - 0.5);
+      lump(trackX(z) + 0.55 + 0.6 * hash2(q * 3.7, 9.1), z, 0.065, -0.009, 1.9, 1.57 + (hash2(q, 5.5) - 0.5) * 0.8, 0.4);
     }
 
     // --- the surface itself
@@ -790,9 +799,10 @@ export class ImprintField {
         // Close to the line the snow is old debris drifted over: low mounds a
         // foot across, and on them rounded lumps the size of a fist, in patches.
         // At the start the drift on the left and the bench on the right are smooth.
-        const nb = bold * (1 - 0.92 * wCrest * sstep(0.65, 1.15, u)) * (u < 0 ? sstep(1.9, 0.8, au) : sstep(2.3, 1.0, au)) * (1 - off) * (1 - 0.75 * sstep(-2.6, -1.9, z));
+        const wT = sstep(-2.6, -1.9, z);
+        const nb = bold * (1 - 0.92 * wCrest * sstep(0.65, 1.15, u)) * (u < 0 ? sstep(1.9, 0.8, au) : sstep(2.3, 1.0, au)) * (1 - off) * (1 - (u < 0 ? 0.75 : 0.55) * wT);
         // The taller lumps lie within a pace of the line.
-        const tall = (0.045 - 0.025 * past) * sstep(1.3, 0.45, au);
+        const tall = (0.045 - 0.025 * past - 0.035 * wT) * sstep(1.3, 0.45, au);
         if (nb > 0.02) {
           // Mounds pressed together: rounded tops, creases between.
           const mo = noise2(x * 3.6 + 7.1, z * 3.6 - 1.9);
@@ -817,10 +827,10 @@ export class ImprintField {
           // The margins of the strip on the crest: trodden debris frozen into
           // pads a foot across, each a little higher or lower than the next.
           const sz = past * sstep(0.24, 0.4, au) * sstep(1.05, 0.7, au);
-          if (sz > 0.02) r += sz * (0.075 * pads(x, z, 0.27, 0.33, 23, 0.4) - 0.025);
+          if (sz > 0.02) r += sz * (0.075 * pads(x, z, 0.27, 0.33, 23) - 0.03);
           // The pillows beyond: wind-packed, with low swells a foot or two long.
           // Over them the wind crust lies in broad plates with curved edges, a finger thick.
-          if (off > 0.02) { const sw = noise2(x * 3.1 + 2.7, z * 2.3 - 6.1); r += off * (0.012 * ((sw < 0 ? -sw : sw) - 0.25) + 0.016 * (pads(x, z, 0.5, 0.62, 41, 0.22) - 0.45)); }
+          if (off > 0.02) { const sw = noise2(x * 3.1 + 2.7, z * 2.3 - 6.1); r += off * (0.012 * ((sw < 0 ? -sw : sw) - 0.25) + 0.014 * (pads(x, z, 0.5, 0.62, 41, 0.6) - 0.45)); }
         }
         // Sastrugi: long ridges a hand apart, each with a steep face away from the sun.
         const sa = sstep(-0.12, 0.3, p1 + 0.25 * p2) * (u > 0 ? 1 : 0.55 + 0.45 * wCrest);
