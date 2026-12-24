@@ -410,7 +410,10 @@ export class SnowFx {
   _axe(e, I, out, strength) {
     const rng = this.rng;
     if (!out) this._jostle(e.x, e.z, 0, 0, I);
-    const ng = Math.round((out ? 14 : 22) * strength), nc = (out ? 0 : 1) + (rng() < 0.6 ? 1 : 0);
+    // Cold, wind-packed snow in shade lets go of little: a few grains, not a spray.
+    const cold = !this.world.terrain.sunlit(e.x, I.surface(e.x, e.z) + 0.05, e.z);
+    if (cold) strength *= 0.3;
+    const ng = Math.round((out ? 14 : 22) * strength), nc = cold ? 0 : (out ? 0 : 1) + (rng() < 0.6 ? 1 : 0);
     for (let n = 0; n < ng + nc; n++) {
       const crumb = n >= ng;
       const th = rng() * 6.2832, c = Math.cos(th), s = Math.sin(th);
