@@ -55,6 +55,7 @@ export const START_PITCH = TT.sp ?? -65;   // the reference script's first look 
 // length, knees bent and low to the slope, each boot lifted high and round the standing leg,
 // set in slowly, with a breath between.
 const STEP_UP_MIN = TT.sumin ?? 0.36;
+const CLIMB_STEP = TT.cstep ?? 1;
 const CLIMB_A = 0.6, CLIMB_B = 0.9;       // slope along the heading where that begins and is complete
 const CLIMB_DROP = TT.cdrop ?? 0, CLIMB_LEAN = TT.clean ?? 0.1, CLIMB_LIFT = TT.clift ?? 0.14, CLIMB_T = TT.ct ?? 0.2, CLIMB_REST = TT.crest ?? 0.18, SWING_OUT = TT.sout ?? 0.25;
 const FAR_A = TT.fara ?? -26, FAR_B = TT.farb ?? -34, PLANT_HIGH = TT.phigh ?? 0.3;
@@ -417,7 +418,7 @@ export class Player {
       const sd = gr[0] * dirx + gr[1] * dirz;
       let L = realign ? 0 : fwdness > 0.5 ? 0.42 : fwdness < -0.5 ? 0.26 : 0.23;
       const steep = realign ? 0 : sstep(CLIMB_A, CLIMB_B, sd);
-      L *= lerp(clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1), 1, steep);
+      L *= lerp(clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1), CLIMB_STEP, steep);
       let tx = U.x + dirx * L + R[0] * side * 0.13, tz = U.z + dirz * L + R[1] * side * 0.13;
       const lat = (tx - U.x) * R[0] + (tz - U.z) * R[1];
       if (side * lat < 0.09) { const fix = side * 0.09 - lat; tx += R[0] * fix; tz += R[1] * fix; }
