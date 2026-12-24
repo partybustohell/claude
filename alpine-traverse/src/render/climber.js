@@ -110,6 +110,16 @@ function bend(root, tip, la, lb, hint, out) {
   return out.copy(root).addScaledVector(_a, x).addScaledVector(_b, r);
 }
 
+const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+const smooth01 = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const SHIN = BODY.shin - 0.06;                       // knee to the ankle point inside the boot shaft
+const LEG_MAX = (BODY.thigh + SHIN) * 0.985;         // limbs stop short of dead straight, so joints never snap
+const ARM_MAX = (BODY.upperArm + BODY.foreArm) * 0.985;
+const HIP_BACK = 0.55;                               // m the hips go back in a full bow, as far as the legs allow
+const SHOULDER_GIVE = 0.09;                          // m a reaching shoulder comes forward with the arm
+const SHOULDER_CLEAR = 0.2;                          // m a shoulder keeps below a camera that is over it
+const KNEE_OUT = 0.06;
+
 export class Climber {
   constructor(gfx) {
     const { mat, depth } = makePropMaterials(gfx.shared);
@@ -123,14 +133,16 @@ export class Climber {
       this.object.add(m);
       return m;
     };
-    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.30, 0.055, 0.02], TROUSER = [0.034, 0.036, 0.044];
+    // Trousers are the same dark softshell grey as the hem modelled on the boots.
+    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.30, 0.055, 0.02], TROUSER = [0.10, 0.10, 0.105];
     this.axe = add(buildAxe());
     this.glove = add(buildGloveOnAxe());
     this.lglove = add(buildLeftGlove());
     this.foreR = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST } }));
     this.upperR = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006 }));
-    this.foreL = add(buildLimb(BODY.foreArm, 0.052, 0.043, ORANGE, 0.82, { wrinkle: 0.004, band: { from: 0.74, to: 0.93, color: RUST } }));
-    this.upperL = add(buildLimb(BODY.upperArm, 0.062, 0.054, ORANGE, 0.82, { wrinkle: 0.004 }));
+    // Same sleeves on both arms: the left one shows at the frame edge when looking down.
+    this.foreL = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST } }));
+    this.upperL = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006 }));
     this.boots = [add(buildBoot(-1)), add(buildBoot(1))];
     this.thigh = [0, 1].map(() => add(buildLimb(BODY.thigh, 0.082, 0.064, TROUSER, 0.85, { wrinkle: 0.005 })));
     this.shin = [0, 1].map(() => add(buildLimb(BODY.shin, 0.064, 0.052, TROUSER, 0.85, { wrinkle: 0.005 })));
@@ -142,18 +154,56 @@ export class Climber {
 
   update(p) {
     const P = POSE;
-    // Torso frame, as the simulation builds it.
-    const yaw = p[P.TYAW], sp = Math.tan(p[P.TPITCH]), sr = Math.tan(p[P.TROLL]);
+    const yaw = p[P.TYAW];
     const f = v().set(-Math.sin(yaw), 0, -Math.cos(yaw)), r = v().set(Math.cos(yaw), 0, -Math.sin(yaw));
-    const up = v().copy(f).multiplyScalar(sp).addScaledVector(r, sr); up.y = 1; up.normalize();
+    const pel = v().set(p[0], p[1], p[2]);
+    const cam = v().set(p[P.CAM], p[P.CAM + 1], p[P.CAM + 2]);
+
+    // The camera rides the head, so the neck is wherever the simulation put the camera
+    // (trunk lean, roll and the look-down stoop are all in that position already).
+    this.head.matrix.makeRotationFromEuler(new THREE.Euler(p[P.HPITCH], p[P.HYAW], p[P.HROLL], 'YXZ'));
+    const neck = v().set(0, -BODY.camUp, BODY.camFwd).applyMatrix4(this.head.matrix).add(cam);
+    this.head.matrix.setPosition(neck);
+
+    // Boots, and the ankle point each shin ends at.
+    const ankles = [v(), v()];
+    for (let s = 0; s < 2; s++) {
+      const o = s === 0 ? P.FL : P.FR;
+      const m = this.boots[s].matrix.makeRotationFromEuler(new THREE.Euler(p[o + 4], p[o + 3], p[o + 5], 'YXZ'));
+      m.setPosition(p[o], p[o + 1], p[o + 2]);
+      ankles[s].set(BOOT.ankle[0], BOOT.ankle[1] + 0.06, BOOT.ankle[2]).applyMatrix4(m);
+    }
+
+    // Bowing to look at the feet, the hips go back under the leaning trunk until the
+    // legs are straight: knees and thighs are then behind the eye, and what shows is
+    // the shins running up from the bottom of the view to the boots. The hips never sit
+    // further from an ankle than the leg is long.
+    const st = stoopOf(p[P.HPITCH], p[P.HYAW] - yaw);
+    const hipC = v().copy(pel).addScaledVector(f, -HIP_BACK * st);
+    for (let k = 0; k < 3; k++) for (let s = 0; s < 2; s++) {
+      _c.copy(hipC).addScaledVector(r, (s === 0 ? -1 : 1) * BODY.hipHalf).sub(ankles[s]);
+      const d = _c.length();
+      if (d > LEG_MAX) hipC.addScaledVector(_c, (LEG_MAX - d) / d);
+    }
+    // Spine from the hips to the neck; a bent back is a little shorter than a straight one.
+    const up = v().subVectors(neck, hipC);
+    const spineK = up.length() / BODY.neckUp;
+    up.normalize();
     const right = v().copy(r).addScaledVector(up, -r.dot(up)).normalize();
     const fwd = v().crossVectors(up, right);
-    const pel = v().set(p[0], p[1], p[2]);
-    const shR = v().copy(pel).addScaledVector(up, BODY.spine).addScaledVector(right, BODY.shoulderHalf);
-    const shL = v().copy(pel).addScaledVector(up, BODY.spine).addScaledVector(right, -BODY.shoulderHalf);
-    // The shoulders follow the head part of the way when the climber stoops to look down.
-    const st = stoopOf(p[P.HPITCH]) * 0.6, hy = p[P.HYAW];
-    for (const s of [shR, shL]) { s.x -= Math.sin(hy) * STOOP_FWD * st; s.z -= Math.cos(hy) * STOOP_FWD * st; s.y -= STOOP_DROP * st; }
+    const shC = v().copy(hipC).addScaledVector(up, BODY.spine * spineK);
+    const shR = v().copy(shC).addScaledVector(right, BODY.shoulderHalf);
+    const shL = v().copy(shC).addScaledVector(right, -BODY.shoulderHalf);
+    // Where the simulation hangs the left hand from: its own upright shoulder.
+    const sp = Math.tan(p[P.TPITCH]), sr = Math.tan(p[P.TROLL]);
+    const up0 = v().copy(f).multiplyScalar(sp).addScaledVector(r, sr); up0.y = 1; up0.normalize();
+    const shL0 = v().copy(r).addScaledVector(up0, -r.dot(up0)).normalize().multiplyScalar(-BODY.shoulderHalf)
+      .addScaledVector(up0, BODY.spine).add(pel);
+    // Looking down over a shoulder, that shoulder drops clear of the camera.
+    for (const s of [shR, shL]) {
+      const top = cam.y - SHOULDER_CLEAR * smooth01((0.32 - Math.hypot(s.x - cam.x, s.z - cam.z)) / 0.2);
+      if (s.y > top) s.y = top;
+    }
 
     // Axe: spike at the tip, shaft toward the grip, pick along the stored heading.
     const tip = v().set(p[P.TIP], p[P.TIP + 1], p[P.TIP + 2]);
@@ -164,17 +214,29 @@ export class Climber {
     this.axe.matrix.makeBasis(ax, ay, az).setPosition(tip);
     this.glove.matrix.copy(this.axe.matrix);
 
-    // Right arm back from the wrist.
+    // Right arm back from the wrist. At full reach the shoulder comes forward with the
+    // arm; past that both sleeves lengthen together rather than the forearm alone.
     const wrist = v().copy(this.wristL).applyMatrix4(this.axe.matrix);
     const fdir = v().copy(this.fdirL).transformDirection(this.axe.matrix);
+    _c.subVectors(wrist, shR);
+    const reach = _c.length(), pull = clamp(reach - ARM_MAX, 0, SHOULDER_GIVE);
+    shR.addScaledVector(_c, pull / reach);
+    const kR = Math.max(1, (reach - pull) / ARM_MAX);
     const hint = v().copy(wrist).addScaledVector(fdir, 0.3).addScaledVector(right, 0.12).addScaledVector(up, -0.05);
-    const elbow = bend(shR, wrist, BODY.upperArm, BODY.foreArm, hint, v());
+    // A folded arm right under the camera turns its elbow away from it.
+    _c.copy(shR).add(wrist).multiplyScalar(0.5).sub(cam);
+    const near = _c.length();
+    hint.addScaledVector(_c, 0.8 * smooth01((0.34 - near) / 0.15) / near);
+    const elbow = bend(shR, wrist, BODY.upperArm * kR, BODY.foreArm * kR, hint, v());
     span(this.upperR, shR, elbow, right, BODY.upperArm);
     span(this.foreR, elbow, wrist, right, BODY.foreArm);
 
-    // Left arm hangs to its hand.
-    const lh = v().set(p[P.LHAND], p[P.LHAND + 1], p[P.LHAND + 2]);
-    const hintL = v().copy(shL).add(lh).multiplyScalar(0.5).addScaledVector(right, -0.25).addScaledVector(fwd, -0.3);
+    // Left arm: the hand keeps its place under the shoulder as the trunk stoops, and
+    // stays within the arm's length. Elbow back and a little out.
+    const lh = v().set(p[P.LHAND], p[P.LHAND + 1], p[P.LHAND + 2]).sub(shL0).add(shL);
+    _c.subVectors(lh, shL);
+    if (_c.length() > ARM_MAX) lh.copy(shL).addScaledVector(_c, ARM_MAX / _c.length());
+    const hintL = v().copy(shL).add(lh).multiplyScalar(0.5).addScaledVector(right, -0.12).addScaledVector(fwd, -0.4);
     const elbowL = bend(shL, lh, BODY.upperArm, BODY.foreArm, hintL, v());
     span(this.upperL, shL, elbowL, right, BODY.upperArm);
     span(this.foreL, elbowL, lh, right, BODY.foreArm);
@@ -184,25 +246,24 @@ export class Climber {
     const gz = v().crossVectors(gx, gy);
     this.lglove.matrix.makeBasis(gx, gy, gz).setPosition(lh);
 
-    // Legs from the boots.
+    // Legs: the knee tracks between the way the body faces and the way the boot points,
+    // a little outside the foot.
+    const hips = [v(), v()], knees = [v(), v()];
     for (let s = 0; s < 2; s++) {
-      const o = s === 0 ? P.FL : P.FR;
-      const e = new THREE.Euler(p[o + 4], p[o + 3], p[o + 5], 'YXZ');
-      const m = this.boots[s].matrix.makeRotationFromEuler(e);
-      m.setPosition(p[o], p[o + 1], p[o + 2]);
-      const ankle = v().set(BOOT.ankle[0], BOOT.ankle[1] + 0.06, BOOT.ankle[2]).applyMatrix4(m);
-      const hip = v().copy(pel).addScaledVector(right, (s === 0 ? -1 : 1) * BODY.hipHalf);
-      const kh = v().copy(hip).add(ankle).multiplyScalar(0.5).addScaledVector(fwd, 0.5).addScaledVector(right, (s === 0 ? -1 : 1) * 0.06);
-      const knee = bend(hip, ankle, BODY.thigh, BODY.shin - 0.06, kh, v());
+      const side = s === 0 ? -1 : 1, ankle = ankles[s];
+      const hip = hips[s].copy(hipC).addScaledVector(r, side * BODY.hipHalf);
+      const toe = _c.set(0, 0, -1).transformDirection(this.boots[s].matrix);
+      toe.y = 0; toe.normalize().add(f).normalize();
+      const kh = v().copy(hip).add(ankle).multiplyScalar(0.5).addScaledVector(toe, 0.5).addScaledVector(r, side * KNEE_OUT);
+      const knee = bend(hip, ankle, BODY.thigh, SHIN, kh, knees[s]);
       span(this.thigh[s], hip, knee, right, BODY.thigh);
-      span(this.shin[s], knee, ankle, right, BODY.shin - 0.06);
-      this.shin[s].matrix.multiply(_m.makeScale(1, (BODY.shin - 0.06) / BODY.shin, 1));
+      span(this.shin[s], knee, ankle, right, BODY.shin);   // the mesh is cut to the boot top; the leg ends inside it
     }
 
-    this.torso.matrix.makeBasis(right, up, v().copy(fwd).negate()).setPosition(pel);
-    const neck = v().copy(pel).addScaledVector(up, BODY.neckUp);
-    const he = new THREE.Euler(p[P.HPITCH], p[P.HYAW], p[P.HROLL], 'YXZ');
-    this.head.matrix.makeRotationFromEuler(he).setPosition(neck);
+    // Shadow-only trunk between the hips and the neck.
+    this.torso.matrix.makeBasis(right, _c.copy(up).multiplyScalar(spineK), v().copy(fwd).negate()).setPosition(hipC);
+    // Joint positions of this update, for tools and tests.
+    this.rig = { neck, hipC, shR, shL, elbow, elbowL, wrist, lh, hips, knees, ankles, pull };
     for (const c of this.object.children) c.matrixWorldNeedsUpdate = true;
   }
 }
