@@ -35,7 +35,8 @@ check('audio engine starts on the first gesture', s.audio && s.audio.running, JS
 
 const z0 = s.z, t0 = s.time;
 await page.keyboard.down('KeyW');
-s = await untilSim((q) => q.time > t0 + 4);
+// Four seconds of game time can take minutes of wall time under software rendering on a busy machine.
+s = await untilSim((q) => q.time > t0 + 4, 240000);
 await page.keyboard.up('KeyW');
 check('holding W walks forward', z0 - s.z > 0.8, `${(z0 - s.z).toFixed(2)} m in ${(s.time - t0).toFixed(1)} s of game time`);
 
