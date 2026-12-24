@@ -3,18 +3,34 @@
 // Everything heard is synthesised with the Web Audio API: no sample files, no music, no speech.
 //
 //   wind      looping pink noise through four independently moving bands (body, whoosh, helmet hiss,
-//             low buffeting), driven by a gust signal made of incommensurate slow sines, a random walk
+//             low buffeting), driven by a gust signal made of drifting slow swells, two random walks
 //             and discrete random gusts. `state.wind` lowers and darkens the whole bed.
-//   breath    one short voice per inhale / exhale: noise through two or three moving formant filters with
-//             a hand-drawn, per-breath random envelope. Rate and depth follow `state.exertion`.
+//   breath    one short voice per inhale / exhale: noise through moving formant filters with its own
+//             randomly drawn envelope. Rate and depth follow `state.exertion`.
 //   contacts  footsteps, axe, scrapes, rustle and clinks are rendered sample by sample in JS at the moment
 //             of the event (a few hundred random grains each, so no two are alike) and played once.
 //
 // Usage:
 //   const audio = new AudioEngine();
-//   addEventListener('pointerdown', () => audio.start());     // needs a user gesture; safe to repeat
-//   audio.update(dt, { wind, exertion, sliding, tense, fade, moving });   // every frame
+//   addEventListener('pointerdown', () => audio.start());                  // needs a user gesture; safe to repeat
+//   audio.update(dt, { wind, exertion, sliding, tense, fade, moving });    // every rendered frame
 //   audio.event({ type: 'foot', side: 1, comp: 0.2, rock: 0, len: 0.55 }); // at the contact
+//
+// state:
+//   wind      0..1  exposure: 1 on the open crest, about 0.3 in the lee of the buttress
+//   exertion  0..1  breathing rate and depth: about 16 breaths/min near 0.12, 34 at 1
+//   sliding   0..1  normalised speed of the body sliding on snow
+//   tense     0..1  arm stretched on the planted axe: occasional creaks above about 0.55
+//   fade      0..1  screen fade to black; the whole mix follows it down
+//   moving    bool  a step is in progress: faint movement of clothing
+//
+// events:
+//   { type: 'foot', side: -1|1, comp: 0..1, rock: 0..1, len: metres, kick?: bool }
+//   { type: 'axePlant', depth: metres }   { type: 'axeWithdraw' }   { type: 'scrape', intensity: 0..1 }
+//   { type: 'strain' }   { type: 'slip' }   { type: 'arrest', speed: m/s }   { type: 'fall' }
+//   { type: 'recovered' }   { type: 'reset' }   { type: 'complete' }
+//
+// Measured by tools/audio-test.mjs; audio-test.html is a bench for listening to each part.
 
 const TAU = Math.PI * 2;
 const rnd = Math.random;
@@ -39,7 +55,7 @@ const MAX_VOICES = 28;
 
 const LEVEL = {
   master: 1.0,
-  wind: 0.88, breath: 1.6, foley: 1.0, slide: 1.0,
+  wind: 0.82, breath: 1.6, foley: 1.0, slide: 1.0,
   body: 0.43, whoosh: 0.1, hiss: 0.19, buffet: 0.19,
   foot: 1.3, rustle: 0.4, clink: 0.5, axe: 0.9, scrape: 0.8, creak: 0.3, thud: 0.8,
 };
@@ -238,14 +254,14 @@ class ContactSynth {
     // Packed snow squeaks under load.
     if (comp > 0.3) {
       const f0 = rr(1700, 2600);
-      this.squeak({ t0: rr(0.01, 0.03), dur: rr(0.04, 0.08), f0, f1: f0 * rr(1.05, 1.3), rate: rr(230, 420), rate1: rr(260, 520), jitter: 0.25, q: rr(5, 9), amp: 0.3 * es * smooth(0.3, 1, comp) });
+      this.squeak({ t0: rr(0.01, 0.03), dur: rr(0.04, 0.08), f0, f1: f0 * rr(1.05, 1.3), rate: rr(230, 420), rate1: rr(260, 520), jitter: 0.22, q: rr(6, 11), amp: 0.55 * es * smooth(0.3, 1, comp) });
     }
     this.filt('hp', 850, 0.7);
     this.filt('lp', 7000, 0.7);
 
     // Body of the step: dull and short, the snow is hard.
     const body = e * (0.55 + 0.45 * (1 - comp)) * (kick ? 1.5 : 1);
-    this.thump({ t0: 0.003, f0: rr(150, 195) * (kick ? 1.15 : 1), f1: rr(62, 86), sweep: 0.02, tau: rr(0.02, 0.036), amp: 0.32 * body });
+    this.thump({ t0: 0.003, f0: rr(140, 205) * (kick ? 1.15 : 1), f1: rr(58, 90), sweep: rr(0.014, 0.026), tau: rr(0.018, 0.038), amp: 0.32 * body });
     this.noiseBurst({ t0: 0, dur: rr(0.04, 0.06), amp: 1.5 * body, atk: 0.002, curve: 2, rough: 0.3, f: rr(300, 520), q: 1.0 });
 
     if (rock > 0.5) {
@@ -492,6 +508,9 @@ export class AudioEngine {
 
   get muted() { return this._muted; }
 
+  /** Master level, 1 = as mixed. Takes effect on the next update(). */
+  setVolume(v) { this._volume = clamp(num(v, 1), 0, 4); }
+
   /** Number of one-shot voices currently alive (for leak checks). */
   get activeVoices() { return this._voices; }
 
@@ -564,7 +583,7 @@ export class AudioEngine {
     const sl = this._slide;
     if (sl > 0.002 || this._slideOn) {
       const S = this._sl, on = (this._slideOn = sl > 0.002);
-      S.g.gain.setTargetAtTime(on ? Math.pow(sl, 0.75) * 0.65 : 0, now, 0.04);
+      S.g.gain.setTargetAtTime(on ? Math.pow(sl, 0.75) * 0.55 : 0, now, 0.04);
       S.bp.frequency.setTargetAtTime(850 + 2700 * sl, now, 0.05);
       S.low.gain.setTargetAtTime(on ? sl : 0, now, 0.05);
     }
@@ -624,7 +643,7 @@ export class AudioEngine {
       br.drift += -br.drift * 0.25 + 0.035 * gauss();
       const bpm = (14.3 + 20.2 * ex) * (1 + clamp(br.drift, -0.15, 0.15));   // about 16 /min at rest, 34 working, once pauses are counted
       br.T = (60 / bpm) * clamp(1 + 0.13 * gauss(), 0.72, 1.4);
-      br.depth = lerp(0.68, 1, Math.pow(ex, 0.8)) * clamp(1 + 0.16 * gauss(), 0.62, 1.4) * br.boost;
+      br.depth = lerp(0.74, 1, Math.pow(ex, 0.8)) * clamp(1 + 0.16 * gauss(), 0.62, 1.4) * br.boost;
       br.boost = 1;
       const di = br.T * lerp(0.3, 0.4, ex) * rr(0.86, 1.14), gap = br.T * rr(0.02, 0.07);
       this._breathVoice('in', t, di, br.depth * 0.8);

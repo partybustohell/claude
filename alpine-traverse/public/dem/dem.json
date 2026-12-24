@@ -1,0 +1,27 @@
+{
+ "source": "Mapzen/AWS Terrain Tiles (terrarium); Austria 10 m DGM (data.gv.at, CC BY 4.0), EU-DEM, SRTM",
+ "lat": 47.06187,
+ "lon": 11.8316,
+ "forwardAz": 215.0,
+ "east": 0.0,
+ "north": 0.0,
+ "mirror": -1,
+ "vscale": 1.5,
+ "groundElevation": 2697.65625,
+ "inner": {
+  "n": 2048,
+  "cell": 10.0,
+  "x0": -10240.0,
+  "z0": -10240.0,
+  "hmin": -3105.0,
+  "hmax": 1166.0
+ },
+ "outer": {
+  "n": 1024,
+  "cell": 100.0,
+  "x0": -51200.0,
+  "z0": -51200.0,
+  "hmin": -3313.0,
+  "hmax": 1334.0
+ }
+}

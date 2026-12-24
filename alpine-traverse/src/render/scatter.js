@@ -31,7 +31,8 @@ export class Scatter {
       e.set(r * 6.3, r * 41.7, r * 17.3);
       q.setFromEuler(e);
       s.set(d.s * (0.8 + 0.5 * ((r * 7) % 1)), d.s * (0.6 + 0.4 * ((r * 13) % 1)), d.s * (0.8 + 0.5 * ((r * 29) % 1)));
-      p.set(d.x, world.imprints.surface(d.x, d.z) + d.s * 0.28, d.z);
+      s.multiplyScalar(0.8);
+      p.set(d.x, world.imprints.surface(d.x, d.z) + d.s * 0.06, d.z);
       mesh.setMatrixAt(i, m.compose(p, q, s));
     }
     mesh.instanceMatrix.needsUpdate = true;

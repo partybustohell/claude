@@ -5,7 +5,7 @@
 //  - Static rings 5..14: CPU-built nested grids out to ~20 km with baked
 //    long-range sun visibility.
 import * as THREE from 'three';
-import { NEAR, macroHeight, lastGlacier, snowBias } from '../sim/terrain.js';
+import { NEAR, macroHeight, demWeight, getDem, lastRelief } from '../sim/terrain.js';
 import { IMP } from '../sim/imprints.js';
 import { COMMON, SURFACE } from './glsl.js';
 
@@ -69,16 +69,13 @@ void main() {
 `;
 
 const VERT_STATIC = /* glsl */ `
-attribute float aSun;
 attribute vec2 aAux;
 varying vec3 vWorld;
 varying vec3 vNormal;
-varying float vSun;
 varying vec2 vAux;
 void main() {
   vWorld = position;
   vNormal = normal;
-  vSun = aSun;
   vAux = aAux;
   gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);
 }
@@ -108,9 +105,22 @@ uniform vec2 uNearSize;
 uniform vec4 uImpRect;
 #else
 varying vec3 vNormal;
-varying float vSun;
 varying vec2 vAux;
+uniform sampler2D uDemSlopeI;
+uniform sampler2D uDemSlopeO;
+uniform sampler2D uDemMapI;
+uniform sampler2D uDemMapO;
+uniform vec4 uDemI;       // x0, z0, 1/extent, half texel
+uniform vec4 uDemO;
 #endif
+uniform sampler2D uSnowD;
+uniform sampler2D uCrustD;
+uniform sampler2D uCrustN;
+uniform sampler2D uRockD;
+uniform sampler2D uRockN;
+uniform sampler2D uRock2D;
+uniform sampler2D uRock2N;
+uniform sampler2D uSnowN;
 
 void main() {
   if (all(greaterThan(vWorld.xz, uInner.xy + uInner.w * 0. + .004)) && all(lessThan(vWorld.xz, uInner.zw - .004))) discard;
@@ -121,7 +131,7 @@ void main() {
   float px = dist * uPx; // world size of a pixel
   Surf s;
   s.soft = .62;
-  float sh = 1.;
+  float sh = 1., hazeLit = 1.;
 
 #ifdef NEARTEX
   vec2 nuv = ((wp.xz - uNearRect.xy) / uNearRect.z + .5) / uNearSize;
@@ -167,20 +177,28 @@ void main() {
   micro += c2.yz * 120. * .0012 * (im * .8 + .2) * fGrain;
   vec3 gr = vnoised(p * 260.);
   micro += gr.yz * 260. * .00042 * fGrain;
-  slope += micro * snowHere;
+  // Scanned snow: granular wind crust on open snow, trampled snow in the track.
+  vec2 qa = vec2(p.x, -p.y) / 1.9, qb = vec2(dot(p, vec2(.8, .6)), -dot(p, vec2(-.6, .8))) / .47, qt = vec2(p.x, -p.y) / 1.7;
+  vec3 ta = texture(uSnowN, qa).xyz * 2. - 1., tb = texture(uSnowN, qb).xyz * 2. - 1., tt = texture(uCrustN, qt).xyz * 2. - 1.;
+  vec2 gb = -tb.xy / max(tb.z, .3);
+  vec2 texS = -(ta.xy / max(ta.z, .3)) * 1.15 * (1. - im) + vec2(.8 * gb.x - .6 * gb.y, .6 * gb.x + .8 * gb.y) * 1.0 * (1. - .5 * im) * fRip;
+  texS += -(tt.xy / max(tt.z, .3)) * 1.9 * im;
+  slope += (micro * .45 + texS) * snowHere;
   vec3 N = normalize(vec3(-slope.x, 1., -slope.y));
+  float texA = mix(dot(texture(uSnowD, qa).rgb, vec3(.333)) / .39, dot(texture(uCrustD, qt).rgb, vec3(.333)) / .485, im);
 
   // Scoured layering that follows the surface contours.
   float lay = sin((wp.y + .012 * r2.x) * 260.);
   vec3 snowAlb = vec3(.900, .915, .940);
   snowAlb *= 1. - .028 * smoothstep(.55, 1., lay) * fRip * (1. - im);
   snowAlb = mix(snowAlb, vec3(.800, .850, .915), im * .55);
+  snowAlb *= mix(1., clamp(texA, .7, 1.2), .3);
   // Crushed, glazed ice on the floor of deep prints reads blue-green.
   float deep = smoothstep(-.07, -.19, ih) * im;
   snowAlb = mix(snowAlb, vec3(.50, .70, .78), deep * (.22 + .3 * c1.x));
   s.gloss = mix(.2, .62, deep) + .12 * im;
   s.snow = 1.;
-  s.spark = glints(wp, N, V, px) * fGrain * (1. - deep * .5);
+  s.spark = glints(wp, N, V, px) * fGrain * (1. - deep * .5) * .55;
   s.ao = cav * sl.w;
   s.alb = snowAlb;
   if (rockAmt > .01) {
@@ -203,54 +221,87 @@ void main() {
   float ndl = dot(s.N, uSunDir);
   sh = ndl > -.05 ? sunShadow(wp + s.N * .004, uShBias.x, uShBias.y) : 0.;
 #else
-  vec3 N = normalize(vNormal);
-  float n2 = fbm(wp.xz / 11. + 5.);
-  float big = fbm(wp.xz / 420. + 2.3);
-  float rough = (1. - vAux.x) * (1. - vAux.y);
-  float rh;
-  vec2 rgc;
-  vec2 rg = reliefGrad(wp.xz, px, rh, rgc);
-  vec2 ms0 = -N.xz / max(N.y, .05);
-  vec2 ms = ms0 + rg * .42 * rough;
-  N = normalize(vec3(-ms.x, 1., -ms.y));
-  // Rock where the broad shape is steep; fine relief only breaks the edge up.
-  vec2 mc = ms0 + rgc * .5 * rough;
-  float slopeC = 1. - inversesqrt(1. + dot(mc, mc));
-  float slopeM = mix(slopeC, 1. - N.y, clamp(1.15 - px * .25, .3, .9));
-  float crack, tread;
-  vec3 ra = rockAlbedo(wp, 14., crack, tread);
-  float rw = mix(.04, .11, smoothstep(1., 8., px));
-  // Bedding and fine noise break the snow line into ledges instead of blobs.
-  float jag = (tread - .5) * .11 + (vnoise3(wp * .9) - .5) * .12 + (vnoise3(wp * 3.7) - .5) * .06;
-  float rockF = smoothstep(.14 - rw, .14 + rw, slopeM + (big - .47) * .14 - vAux.y * .7 + jag * smoothstep(5., 1., px));
-  float lf = smoothstep(7., 2.5, px);
-  float patchy = smoothstep(.46, .66, vnoise3(wp / 9.) + (n2 - .5) * .5);
-  float shelf = patchy * .55 * lf * smoothstep(.70, .30, slopeM);
-  float rk = rockF * (1. - shelf) * (1. - vAux.x);
-  float fDet = smoothstep(60., 6., px);
-  vec3 snowAlb = vec3(.900, .915, .940) * (.96 + .08 * n2);
-  // Glacier: blue-grey ice, crevasse fields and moraine stripes.
-  float gl = vAux.x;
-  if (gl > .01) {
-    vec2 q = wp.xz;
-    float cre = smoothstep(.80, .93, vnoise(vec2(q.x / 13., q.y / 140.) + 2. * fbm(q / 260.))) * smoothstep(.45, .7, fbm(q / 420. + 3.));
-    float mor = smoothstep(.72, .9, vnoise(vec2(q.x / 900., q.y / 55.) + fbm(q / 500.)));
-    vec3 ice = mix(vec3(.80, .86, .93), vec3(.30, .42, .55), cre * .7);
-    ice = mix(ice, vec3(.25, .23, .22), mor * .45);
-    snowAlb = mix(snowAlb, ice, gl);
+  // ---- terrain beyond the climber's ridge: real elevation data
+  float W = vAux.x;
+  vec2 uvI = (wp.xz - uDemI.xy) * uDemI.z + uDemI.w;
+  vec2 uvO = (wp.xz - uDemO.xy) * uDemO.z + uDemO.w;
+  vec2 eI = min(uvI, 1. - uvI);
+  float inI = smoothstep(60., 460., min(eI.x, eI.y) / uDemI.z);
+  vec2 slope = mix(texture(uDemSlopeO, uvO).xy, texture(uDemSlopeI, uvI).xy, inI);
+  vec3 maps = mix(texture(uDemMapO, uvO).rgb, texture(uDemMapI, uvI).rgb, inI);
+  vec3 vn = normalize(vNormal);
+  slope = mix(slope, -vn.xz / max(vn.y, .05), vAux.y);
+  float s0 = length(slope);
+  vec3 Nm = normalize(vec3(-slope.x, 1., -slope.y));
+
+  // Scanned rock projected along the three axes, so strata stay level on faces.
+  vec3 bw = abs(Nm); bw *= bw * bw; bw /= bw.x + bw.y + bw.z;
+  const float RS = 1. / 46.;
+  vec2 ux = vec2(wp.z, -wp.y) * RS, uz = vec2(wp.x, -wp.y) * RS, uy = vec2(wp.x, -wp.z) * RS;
+  vec3 rockC = texture(uRockD, ux).rgb * bw.x + texture(uRockD, uy).rgb * bw.y + texture(uRockD, uz).rgb * bw.z;
+  vec2 tx = texture(uRockN, ux).xy * 2. - 1., tz = texture(uRockN, uz).xy * 2. - 1., ty = texture(uRockN, uy).xy * 2. - 1.;
+  vec3 dN = vec3(0., tx.y, tx.x) * bw.x + vec3(tz.x, tz.y, 0.) * bw.z + vec3(ty.x, 0., ty.y) * bw.y;
+  vec3 rock2 = texture(uRock2D, ux).rgb * bw.x + texture(uRock2D, uy).rgb * bw.y + texture(uRock2D, uz).rgb * bw.z;
+  float lum = dot(rockC, vec3(.3, .5, .2)) / .105;
+  float lum2 = dot(rock2, vec3(.3, .5, .2)) / .066;
+  // Broad banding of the rock mass.
+  float band = dot(texture(uRockD, vec2((wp.x + wp.z) * .7, -wp.y * 1.7) / 330.).rgb, vec3(.3, .5, .2)) / .105;
+  float n1 = vnoise3(wp / 27.), n2 = vnoise3(wp / 6.1);
+
+  // Snow lies where the ground is gentle or hollow; faces and aretes are bare.
+  float cv = maps.b - .5;
+  float fTex = smoothstep(16., 2.5, px);
+  float n0 = vnoise3(wp / 140.);
+  float fNear = smoothstep(.5, .06, px);
+  float n3 = vnoise3(wp / 1.9);
+  float steep = s0 - (cv > 0. ? 2.2 : .7) * cv + (n1 - .5) * .36 + (n0 - .5) * .30 + (band - 1.) * .12;
+  steep += fTex * ((lum2 - 1.) * .30 - dN.y * 1.0 + (n2 - .5) * .34) + fNear * (n3 - .5) * .3;
+  // Ledges: the rock breaks into risers and treads along its bedding, and
+  // the treads hold snow. Two bed thicknesses, each fading out below a pixel.
+  float faceW = smoothstep(.85, 1.35, s0) * (1. - vAux.y);
+  float tread = 0.;
+  for (int k = 0; k < 2; k++) {
+    float T = k == 0 ? 23. : 6.5;
+    float warp = k == 0 ? 26. * (n0 - .5) + 7. * (n1 - .5) : 5. * (n1 - .5) + 2.2 * (n2 - .5);
+    float q = (wp.y + .21 * wp.x + .12 * wp.z + warp) / T;
+    float bf = fract(q), bh = fract(floor(q) * .618034 + float(k) * .37);
+    float w = smoothstep(T * .55, T * .16, px);
+    float a = .10 + .42 * bh * bh;
+    float t = smoothstep(0., .05, bf) * smoothstep(a + .05, a, bf);
+    // Not every bed forms a ledge, and ledges break off along the face.
+    float keep = step(.30, fract(floor(q) * .754877 + .31)) * smoothstep(.46, .64, vnoise3(vec3(wp.x, wp.y * 2.5, wp.z) / (T * 1.5) + float(k) * 7.3 + floor(q) * .17));
+    tread = max(tread, t * w * keep);
   }
+  steep += faceW * (.16 - 1.0 * tread);
+  // Snow also sticks in irregular pockets all over a face.
+  steep -= faceW * (.62 * smoothstep(.54, .70, vnoise3(vec3(wp.x, wp.y * 1.5, wp.z) / 31. + 5.)) + .55 * smoothstep(40., 8., px) * smoothstep(.56, .72, vnoise3(vec3(wp.x, wp.y * 1.7, wp.z) / 8.3 + 11.)) - .12);
+  float rk = smoothstep(1.16, 1.32, steep) * smoothstep(.35, .9, W);
+  // Treads lie flatter, risers stand steeper than the smooth data surface.
+  { float kf = mix(1., mix(1.45, .32, tread), faceW); Nm = normalize(vec3(-slope.x * kf, 1., -slope.y * kf)); }
+
+  vec2 sn = (texture(uSnowN, wp.xz / 13.).xy * 2. - 1.) * .30 * smoothstep(1.2, .2, px) + (texture(uSnowN, wp.xz / 91.).xy * 2. - 1.) * .22;
+  // A second, finer layer of the rock scan close up.
+  vec2 fx2 = texture(uRock2N, ux * 5.3).xy * 2. - 1., fz2 = texture(uRock2N, uz * 5.3).xy * 2. - 1.;
+  vec3 dF = (vec3(0., fx2.y, fx2.x) * bw.x + vec3(fz2.x, fz2.y, 0.) * bw.z) * fNear;
+  vec3 N = normalize(Nm + rk * (dN * 1.9 * fTex + dF * 1.2) + (1. - rk) * vec3(sn.x, 0., sn.y) * .55);
+  // Grey gneiss: the scans supply structure, the tone is set here.
+  vec3 tint = mix(vec3(1.), rock2 / max(dot(rock2, vec3(.3, .5, .2)), .01), .10);
+  float tone = clamp(.22 + .58 * lum2 + .20 * lum, .12, 1.9);
+  vec3 ra = vec3(.094, .102, .118) * tint * tone * (.82 + .18 * band) * (.85 + .3 * n0);
+  vec3 snowAlb = vec3(.900, .915, .940) * (.965 + .07 * n1);
   s.alb = mix(snowAlb, ra, rk);
   s.N = N;
   s.gloss = mix(.2, .1, rk);
   s.snow = 1. - rk;
-  s.soft = .25;
+  s.soft = .3;
   s.spark = 0.;
-  s.ao = (1. - .45 * crack * rk * fDet) * clamp(.72 + .5 * rh, .45, 1.1);
-  sh = vSun;
+  s.ao = maps.g * (1. - .25 * rk * fTex * clamp(1.2 - lum, 0., 1.));
+  sh = maps.r;
+  hazeLit = mix(.25, 1., textureLod(uDemMapI, uvI, 3.5).r * inI + textureLod(uDemMapO, uvO, 1.5).r * (1. - inI));
 #endif
 
   vec3 col = shade(s, V, sh);
-  col = applyHaze(col, wp, cameraPosition);
+  col = applyHaze(col, wp, cameraPosition, hazeLit);
   gl_FragColor = vec4(finish(col) * uFade, 1.);
 }
 `;
@@ -279,6 +330,7 @@ export class TerrainRender {
     this.shared = shared;
     this.N = opts.clipN ?? 192;
     this.staticN = opts.staticN ?? 256;
+    this.farN = opts.farN ?? 512;
     const T = world.terrain;
 
     // --- baked near lattice as textures
@@ -326,8 +378,35 @@ export class TerrainRender {
     this.impField = null;
 
     const U = (v) => ({ value: v });
+    const A = opts.assets, dem = getDem();
+    const demTex = (g) => {
+      // Slopes of the rendered surface (the data with the climber's ridge blended in).
+      const n = g.n, c = g.cell, H = Float32Array.from(g.h), r = Math.ceil(420 / c) + 1;
+      const ci = Math.round(-g.x0 / c), cj = Math.round(-g.z0 / c);
+      for (let j = Math.max(0, cj - r); j <= Math.min(n - 1, cj + r); j++) for (let i = Math.max(0, ci - r); i <= Math.min(n - 1, ci + r); i++) H[j * n + i] = macroHeight(g.x0 + i * c, g.z0 + j * c);
+      const d = new Float32Array(n * n * 2);
+      for (let j = 0; j < n; j++) {
+        const jm = j > 0 ? j - 1 : j, jp = j < n - 1 ? j + 1 : j;
+        for (let i = 0; i < n; i++) {
+          const im = i > 0 ? i - 1 : i, ip = i < n - 1 ? i + 1 : i, k = (j * n + i) * 2;
+          d[k] = (H[j * n + ip] - H[j * n + im]) / ((ip - im) * c);
+          d[k + 1] = (H[jp * n + i] - H[jm * n + i]) / ((jp - jm) * c);
+        }
+      }
+      const t = new THREE.DataTexture(d, n, n, THREE.RGFormat, THREE.FloatType);
+      t.internalFormat = 'RG16F';
+      t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+      t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+      return t;
+    };
+    const rect = (g) => new THREE.Vector4(g.x0, g.z0, 1 / (g.n * g.cell), 0.5 / g.n);
     this.uni = {
       ...shared,
+      uDemSlopeI: U(demTex(dem.inner)), uDemSlopeO: U(demTex(dem.outer)),
+      uDemMapI: U(A.mapInner), uDemMapO: U(A.mapOuter),
+      uDemI: U(rect(dem.inner)), uDemO: U(rect(dem.outer)),
+      uRockD: U(A.rockD), uRockN: U(A.rockN), uSnowN: U(A.snowN), uSnowD: U(A.snowD),
+      uCrustD: U(A.crustD), uCrustN: U(A.crustN), uRock2D: U(A.rock2D), uRock2N: U(A.rock2N),
       uHeight: U(this.heightTex), uSlope: U(this.slopeTex), uImprint: U(this.impTex),
       uNearRect: U(new THREE.Vector4(NEAR.x0, NEAR.z0, NEAR.cell, 0)),
       uNearSize: U(new THREE.Vector2(NEAR.nx, NEAR.nz)),
@@ -363,35 +442,6 @@ export class TerrainRender {
     const empty = new THREE.Vector4(1e9, 1e9, -1e9, -1e9);
     this.l5Inner = new THREE.Vector4(1e9, 1e9, -1e9, -1e9);
 
-    // Coarse height grids for long-range sun visibility.
-    const mk = (cell, n, cx, cz) => {
-      const g = { cell, n, x0: cx - (n / 2) * cell, z0: cz - (n / 2) * cell, h: new Float32Array(n * n) };
-      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) g.h[j * n + i] = macroHeight(g.x0 + i * cell, g.z0 + j * cell);
-      return g;
-    };
-    const G0 = mk(5.12, 512, 0, -15.36), G1 = mk(40.96, 512, 0, -15.36);
-    const sample = (g, x, z) => {
-      let gx = (x - g.x0) / g.cell, gz = (z - g.z0) / g.cell;
-      if (gx < 0 || gz < 0 || gx > g.n - 1.001 || gz > g.n - 1.001) return -1e9;
-      const i = gx | 0, j = gz | 0, fx = gx - i, fz = gz - j, k = j * g.n + i;
-      const a = g.h[k], b = g.h[k + 1], c = g.h[k + g.n], d = g.h[k + g.n + 1];
-      return a + (b - a) * fx + (c - a + (a - b - c + d) * fx) * fz;
-    };
-    const sun = this.shared.uSunDir.value;
-    const hl = Math.hypot(sun.x, sun.z), ux = sun.x / hl, uz = sun.z / hl, uy = sun.y / hl;
-    const sunVis = (x, y, z, c) => {
-      let m = 1;
-      for (let t = Math.max(12, c * 2.5); t < 16000; t *= 1.13) {
-        const px = x + ux * t, pz = z + uz * t;
-        let h = t < 1200 ? sample(G0, px, pz) : -1e9;
-        if (h < -1e8) h = sample(G1, px, pz);
-        if (h < -1e8) break;
-        const k = (y + 1.5 + uy * t - h) / t;
-        if (k < m) { m = k; if (m < -0.02) break; }
-      }
-      return Math.min(1, Math.max(0, (m + 0.006) / 0.022));
-    };
-
     let prev = { x0: NEAR.x0, x1: NEAR.x1, z0: NEAR.z0, z1: NEAR.z1 };
     // Level 5: the near lattice subsampled; shaded from the near textures.
     {
@@ -415,7 +465,6 @@ export class TerrainRender {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(pos.length), 3));
-      g.setAttribute('aSun', new THREE.BufferAttribute(new Float32Array(pos.length / 3).fill(1), 1));
       g.setAttribute('aAux', new THREE.BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
       g.setIndex(new THREE.BufferAttribute(idx, 1));
       const { mat, depth } = this._staticMaterial(true, this.l5Inner);
@@ -426,8 +475,9 @@ export class TerrainRender {
       this.level5 = mesh;
     }
 
-    const N = this.staticN, cx = 0, cz = -15.36;
+    const cx = 0, cz = -15.36;
     for (let level = 6; level <= 14; level++) {
+      const N = level >= 10 ? this.farN : this.staticN;
       const c = 0.32 * (1 << (level - 5)), c2 = c * 2;
       const b = {
         x0: Math.floor((cx - (N / 2) * c) / c2) * c2, x1: Math.ceil((cx + (N / 2) * c) / c2) * c2,
@@ -436,17 +486,17 @@ export class TerrainRender {
       const nx = Math.round((b.x1 - b.x0) / c), nz = Math.round((b.z1 - b.z0) / c);
       const W = nx + 3; // padded by one lattice point on each side for normals
       const H = new Float32Array(W * (nz + 3));
-      const gl = new Float32Array(W * (nz + 3));
+      const RL = new Float32Array(W * (nz + 3));
       const hx0 = (prev.x0 - b.x0) / c, hx1 = (prev.x1 - b.x0) / c, hz0 = (prev.z0 - b.z0) / c, hz1 = (prev.z1 - b.z0) / c;
       for (let j = -1; j <= nz + 1; j++) for (let i = -1; i <= nx + 1; i++) {
         if (i > hx0 + 1 && i < hx1 - 1 && j > hz0 + 1 && j < hz1 - 1) continue; // inside the hole
         const k = (j + 1) * W + i + 1;
         H[k] = macroHeight(b.x0 + i * c, b.z0 + j * c);
-        gl[k] = lastGlacier();
+        RL[k] = lastRelief();
       }
       const at = (i, j) => H[(j + 1) * W + i + 1];
       const map = new Int32Array((nx + 1) * (nz + 1)).fill(-1);
-      const pos = [], nor = [], sv = [], aux = [];
+      const pos = [], nor = [], aux = [];
       let count = 0;
       for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
         if (i > hx0 && i < hx1 && j > hz0 && j < hz1) continue;
@@ -465,8 +515,7 @@ export class TerrainRender {
         else { dx = (at(i + 1, j) - at(i - 1, j)) / c2; dz = (at(i, j + 1) - at(i, j - 1)) / c2; }
         const nl = 1 / Math.hypot(dx, 1, dz);
         nor.push(-dx * nl, nl, -dz * nl);
-        sv.push(sunVis(x, h, z, c));
-        aux.push(gl[(j + 1) * W + i + 1], snowBias(x, z));
+        { const dw = demWeight(x, z); aux.push(dw, level >= 10 ? 0 : Math.max(1 - dw, Math.min(1, RL[(j + 1) * W + i + 1] * 1.5))); }
       }
       const idx = [];
       for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
@@ -477,7 +526,6 @@ export class TerrainRender {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
       g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nor), 3));
-      g.setAttribute('aSun', new THREE.BufferAttribute(new Float32Array(sv), 1));
       g.setAttribute('aAux', new THREE.BufferAttribute(new Float32Array(aux), 2));
       g.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
       const { mat, depth } = this._staticMaterial(false, empty);

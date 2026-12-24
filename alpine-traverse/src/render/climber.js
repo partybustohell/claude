@@ -123,13 +123,21 @@ export class Climber {
       this.object.add(m);
       return m;
     };
-    const ORANGE = [0.80, 0.17, 0.02], RUST = [0.34, 0.045, 0.012], TROUSER = [0.022, 0.024, 0.03];
+    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.30, 0.055, 0.02], TROUSER = [0.022, 0.024, 0.03];
     this.axe = add(buildAxe());
-    const leather = (g) => { const c = g.attributes.color; for (let i = 0; i < c.count; i++) { const r = c.getX(i), b = c.getZ(i); if (r > b * 1.4) c.setXYZ(i, r * 0.62, c.getY(i) * 0.58, b * 0.6); } return g; };
+    // Worn tan leather: keep the model's own shading variation, set the tone.
+    const leather = (g) => {
+      const c = g.attributes.color, T = [0.37, 0.205, 0.115];
+      let n = 0, m = 0;
+      for (let i = 0; i < c.count; i++) { const r = c.getX(i), b = c.getZ(i); if (r > b * 1.4) { m += r; n++; } }
+      m = m / Math.max(n, 1) || 1;
+      for (let i = 0; i < c.count; i++) { const r = c.getX(i), b = c.getZ(i); if (r > b * 1.4) { const k = 0.35 + 0.65 * (r / m); c.setXYZ(i, T[0] * k, T[1] * k, T[2] * k); } }
+      return g;
+    };
     this.glove = add(leather(buildGloveOnAxe()));
     this.lglove = add(leather(buildLeftGlove()));
-    this.foreR = add(buildLimb(BODY.foreArm, 0.052, 0.043, ORANGE, 0.82, { wrinkle: 0.004, band: { from: 0.74, to: 0.93, color: RUST } }));
-    this.upperR = add(buildLimb(BODY.upperArm, 0.062, 0.054, ORANGE, 0.82, { wrinkle: 0.004 }));
+    this.foreR = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST } }));
+    this.upperR = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006 }));
     this.foreL = add(buildLimb(BODY.foreArm, 0.052, 0.043, ORANGE, 0.82, { wrinkle: 0.004, band: { from: 0.74, to: 0.93, color: RUST } }));
     this.upperL = add(buildLimb(BODY.upperArm, 0.062, 0.054, ORANGE, 0.82, { wrinkle: 0.004 }));
     this.boots = [add(buildBoot(-1)), add(buildBoot(1))];

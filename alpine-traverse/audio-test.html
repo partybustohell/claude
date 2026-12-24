@@ -237,6 +237,38 @@ document.addEventListener('click', async (ev) => {
   else if (b.id === 'mute') { engine.setMuted(!engine.muted); b.textContent = engine.muted ? 'Unmute' : 'Mute'; }
 });
 
+// start() with no user gesture behind it must come back promptly and leave the engine inert. Headless
+// Chromium never blocks autoplay, so the block is imitated: a real context, suspended, behind a proxy
+// whose resume() stays pending until the "gesture" arrives, which is how Chrome behaves before one.
+window.startWithoutGesture = async () => {
+  const real = new AudioContext();
+  await real.suspend();
+  let gesture;
+  const gate = new Promise((r) => { gesture = r; });
+  const ctx = new Proxy(real, {
+    get(t, k) {
+      if (k === 'resume') return () => gate.then(() => t.resume());
+      const v = t[k];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+  const eng = new AudioEngine({ context: ctx });
+  const t0 = performance.now();
+  const ok = await eng.start();
+  const ms = performance.now() - t0;
+  eng.update(0.016, { wind: 1 });
+  eng.event({ type: 'foot', side: 1, comp: 0 });
+  const blocked = { ok, ms, state: real.state, running: eng.running, voices: eng.activeVoices };
+  gesture();
+  const ok2 = await eng.start();
+  eng.event({ type: 'foot', side: 1, comp: 0 });
+  const after = { ok: ok2, state: real.state, running: eng.running, voices: eng.activeVoices };
+  eng.dispose();
+  await real.close();
+  return { blocked, after };
+};
+window.benchState = () => (engine && engine.ctx ? { state: engine.ctx.state, running: engine.running } : null);
+
 // Drive a live AudioContext for `seconds`, tapping the output, and report what happened.
 window.realtimeTest = async (seconds = 5) => {
   const eng = new AudioEngine({ debug: true });

@@ -9,9 +9,12 @@ the 30 s reference pass covers the first 13 m.
 - Engine: Three.js 0.180 on WebGL2, plain ES modules, bundled with Vite. No Unreal
   install and no GPU were available in the build environment, so this is the
   strongest real-time 3D stack that could be run and tested there.
-- Everything is generated from code at start-up: terrain, snow, rock, sky, the
-  climber, the axe, the sound. There are no image, model or audio files, and the
-  reference film is not part of the game or the repository.
+- The route, the snow track, the climber, the axe, the sky and the sound are
+  generated from code at start-up. The surrounding mountains are real terrain:
+  open elevation data of a ridge in the Zillertal Alps, mirrored, rotated and
+  exaggerated 1.5x in height (`public/dem/`). Rock and snow surface detail comes
+  from CC0 scanned materials (`public/tex/`). Sources are listed under Credits.
+- The reference film is not part of the game or the repository.
 
 ## Run
 
@@ -108,11 +111,11 @@ SwiftShader (software Vulkan). Numbers from `npm run perf`:
 
 | Setting | Result |
 | --- | --- |
-| 1920x1080, `q=high`, software renderer | 0.7 fps (mean 1424 ms per frame, 95th percentile 1650 ms) |
-| 640x360, `q=low`, software renderer | 3.4 fps (mean 296 ms per frame) |
-| JavaScript time per frame for draw submission, 1080p | 1.3 ms mean, 2.2 ms 95th percentile |
+| 1920x1080, `q=high`, software renderer | 0.2 fps (mean 4137 ms per frame, 95th percentile 4583 ms) |
+| JavaScript time per frame for draw submission, 1080p | 1.5 ms mean, 2.0 ms 95th percentile |
 | Simulation | 3600 ticks (30 s at 120 Hz) in about 70 ms, 0.02 ms per tick |
-| Scene load per frame | 54 draw calls, 2.5 M triangles over all passes (shadow, far, near), 11 shader programs, 7 textures |
+| Scene load per frame | 54 draw calls, 4.05 M triangles over all passes (shadow, far, near), 11 shader programs, 19 textures |
+| Download | 21 MB, of which 17 MB is elevation and baked lighting data |
 | Start-up | About 3 to 4 s to first frame in headless Chromium |
 
 The 60 fps at 1080p target has not been measured: there was no GPU to measure it
@@ -133,15 +136,16 @@ hardware, open `/?replay=reference&perf` and read the tab title, or run
 
 ## Most visible remaining differences from the film
 
-1. Distant mountains. Their shape is a coarse mesh plus shader relief, so faces read
-   as mottled rock and snow rather than the film's sharply faceted crags with snow
-   on individual ledges. The big silhouettes, bearings and lighting direction match;
-   the fine structure does not.
-2. Snow close to the boots. The film's snow is crusted and carved into large rounded
-   forms with clods in the trench. Here the surface is smoother, prints are tidier,
-   and broken plates in the starting trench look too regular.
-3. The climber's hand. The glove is a blended form without separate finger detail,
-   and the axe head is slimmer than the film's.
+1. The climber's hand and body. The glove is a blended form without finger detail,
+   the hand sits about twice as far from the camera as in the film, and looking
+   down shows one knee where the film shows both boots with crampons.
+2. Snow close to the boots. The film's snow is carved into large rounded, partly
+   translucent blue forms. Here the track is a slot with smaller, more regular
+   lumps, and its floor stays in shadow where the film's is partly sunlit.
+3. Mountain layout and rock detail. The terrain is a real place, so the peaks do
+   not sit where the film's do: the view left at 3.5 s shows a sunlit face where
+   the film shows a shaded glacier valley. The 10 m elevation data gives smooth
+   crags; ledges and snow pockets on them are shader detail, not geometry.
 
 ## Layout
 
@@ -152,11 +156,35 @@ src/render/   WebGL renderer: clipmap terrain, shadows, sky, climber rig, props,
 src/audio/    procedural audio engine (Web Audio)
 src/dev/      reference pass keyframes
 tools/        tests, capture, performance, replay baking
+tools/dem/    build_dem.py: downloads elevation tiles and writes public/dem/*_h.png
+tools/bake-maps.mjs   bakes sun shadow, sky visibility and curvature into public/dem/*_m.png
 ```
+
+To rebuild the terrain data (needs Python with numpy, pillow and scipy):
+
+```bash
+python3 tools/dem/build_dem.py --cache /tmp/dem-cache
+```
+
+```bash
+node tools/bake-maps.mjs
+```
+
+Re-run the second command after any change to the terrain shape in `src/sim/terrain.js`.
 
 ## Credits
 
-Code only, no third-party assets. Libraries: three.js (MIT), Vite (MIT). Shader
+Libraries: three.js (MIT), Vite (MIT).
+
+Elevation data: Terrain Tiles on AWS Open Data (Mapzen/Tilezen terrarium tiles),
+which for this area combine the Austrian 10 m digital terrain model
+(data.gv.at, CC BY 4.0), EU-DEM (produced using Copernicus data and information
+funded by the European Union) and SRTM (NASA/USGS, public domain).
+
+Surface scans: `cliff_side`, `rock_face_04`, `snow_01`, `snow_02` from Poly Haven
+(CC0).
+
+Shader
 snippets adapted from published sources: hash functions after Dave Hoskins (MIT),
 ACES tone-curve fit by Krzysztof Narkowicz (public domain), derivative-damped fractal
 noise after Inigo Quilez's articles.

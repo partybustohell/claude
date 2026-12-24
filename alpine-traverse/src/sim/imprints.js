@@ -213,8 +213,8 @@ export class ImprintField {
       const wBank = 1 - wStart - wCrest;
       const wRest = sstep(ROUTE.restZ + 1.3, ROUTE.restZ + 0.3, z) * sstep(zEnd - 0.6, zEnd + 0.5, z);
       const endFade = sstep(zEnd - 0.5, zEnd + 0.6, z);
-      const halfW = (wStart * 0.215 + wBank * 0.185 + wCrest * 0.30 + wRest * 0.5) * (1 + 0.2 * noise2(z * 1.7, 3.3));
-      const depth = wStart * 0.27 + wBank * 0.12 + wCrest * 0.15 * (1 + 0.3 * noise2(z * 0.9, 8.1));
+      const halfW = (wStart * 0.235 + wBank * 0.195 + wCrest * 0.37 + wRest * 0.5) * (1 + 0.2 * noise2(z * 1.7, 3.3));
+      const depth = wStart * 0.17 + wBank * 0.09 + wCrest * 0.07 * (1 + 0.3 * noise2(z * 0.9, 8.1));
       const iA = Math.floor((tx - 1.1 - IMP.x0) / c), iB = Math.ceil((tx + 1.1 - IMP.x0) / c);
       for (let i = Math.max(1, iA); i <= Math.min(IMP.nx - 2, iB); i++) {
         const x = IMP.x0 + (i + 0.5) * c;
@@ -227,9 +227,9 @@ export class ImprintField {
         let floor = -depth * (1 + 0.28 * noise2(x * 5 + 9, z * 5));
         if (wStart > 0.01) {
           // Broken crust slabs lying in the trench.
-          worley(x / 0.17 + 40, z / 0.17 + 40, w3);
+          worley(x / 0.25 + 40, z / 0.25 + 40, w3);
           const crack = sstep(0.0, 0.16, w3[1] - w3[0]);
-          const plate = (w3[2] * 0.12 - 0.01) * crack + (w3[2] - 0.5) * 0.3 * (x * 3.1 % 0.17) + 0.035 * noise2(x * 11, z * 11);
+          const plate = (w3[2] * 0.09 - 0.01) * crack + 0.03 * noise2(x * 7, z * 7) + 0.012 * noise2(x * 23, z * 23);
           floor += wStart * plate;
         }
         if (wBank > 0.01) floor += wBank * (0.07 * Math.abs(noise2(x * 9, z * 6)) + 0.03 * Math.abs(noise2(x * 21, z * 17)) + 0.012 * noise2(x * 47, z * 47));
@@ -237,7 +237,7 @@ export class ImprintField {
           // Kicked-up blocks and clods between the prints.
           worley(x / 0.105 + 11, z / 0.105 + 7, w3);
           const edge = sstep(0.0, 0.42, w3[1] - w3[0]);
-          floor += wCrest * (Math.max(0, w3[2] - 0.35) * 0.19 * edge + 0.03 * Math.abs(noise2(x * 13, z * 13)) + 0.012 * noise2(x * 31, z * 31));
+          floor += wCrest * (Math.max(0, w3[2] - 0.45) * 0.06 * edge + 0.05 * Math.abs(noise2(x * 5.5, z * 4.2)) + 0.025 * Math.abs(noise2(x * 13, z * 13)) + 0.01 * noise2(x * 31, z * 31));
         }
         const g = Math.exp(-(((d - 0.06) / (0.045 + 0.03 * wCrest)) ** 2));
         const lump = Math.max(0, noise2(x * 17, z * 17));
@@ -249,16 +249,16 @@ export class ImprintField {
 
     // Boot prints left by earlier parties: two overlapping passes.
     const offset = (x, z) => this._bil(this.h, x, z);
-    for (let pass = 0; pass < 2; pass++) {
-      let z = zBeg - rng.range(0, 0.3), side = pass === 0 ? -1 : 1;
+    for (let pass = 0; pass < 4; pass++) {
+      let z = zBeg - rng.range(0, 0.3), side = pass % 2 === 0 ? -1 : 1;
       while (z > zEnd + 0.3) {
         const onBank = z < ROUTE.bankZ0 + 0.1 && z > ROUTE.bankZ1 - 0.1;
         const tx = trackX(z);
         const tan = (trackX(z - 0.2) - trackX(z + 0.2)) / 0.4; // dx per metre forward
         const yaw = -Math.atan(tan) + side * -0.1 + rng.range(-0.09, 0.09);
-        const x = tx + side * rng.range(0.045, 0.085) + rng.range(-0.015, 0.015);
+        const x = tx + side * rng.range(0.045, 0.085) + rng.range(-0.015, 0.015) + (pass > 1 ? rng.range(-0.05, 0.05) : 0);
         const base = T.height(x, z);
-        const sink = onBank ? rng.range(0.085, 0.12) : z < -5.6 ? rng.range(0.13, 0.19) : rng.range(0.25, 0.3);
+        const sink = onBank ? rng.range(0.075, 0.105) : z < -5.6 ? rng.range(0.085, 0.125) : rng.range(0.17, 0.215);
         const y = Math.min(base + offset(x, z) - 0.02, base - sink);
         this.stampBoot(x, z, yaw, side, y, { rim: 0.3, points: true, quiet: true });
         this.addPrint({ x, z, yaw, y, fresh: false });

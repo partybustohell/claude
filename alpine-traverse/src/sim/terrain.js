@@ -8,7 +8,7 @@
 // degrees left of the crest, dark summit about 45 degrees right.
 
 import { sstep, sstepInt, clamp, lerp, DEG, makeRng } from './mathx.js';
-import { noise2, fbm2, ridged2, hash2 } from './noise.js';
+import { noise2, hash2, ridged2 } from './noise.js';
 
 export const SUN_AZ = 115 * DEG; // from forward (-Z) toward the right (+X)
 export const SUN_EL = 16 * DEG;
@@ -75,7 +75,7 @@ export function crestY(z) {
 }
 
 // Cross-section relative to the crest line; u < 0 is the left (basin) side.
-function profile(u, z) {
+function profile(u, z, ut) {
   const wc = sstep(-4.0, -6.3, z); // 0: start ledge, 1: crest
   const wp = sstep(-21.6, -23.2, z) * sstep(-29.0, -26.6, z); // stopping place
   const wr = sstep(-1.4, 0.4, z); // right flank opens behind the buttress
@@ -90,11 +90,30 @@ function profile(u, z) {
   } else {
     const s = u;
     const e = 0.6 * sstepInt(110, 300, s);
-    hs = 0.22 * sstep(0.15, 0.9, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
+    hs = 0.30 * sstep(0.2, 0.78, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
     hc = -(0.06 * s + 0.79 * sstepInt(0.5, 2.4, s)) + e;
     hp = -(0.03 * s + 0.82 * sstepInt(2.0, 4.2, s)) + e;
   }
-  return lerp(lerp(hs, hc, wc), hp, wp);
+  // Shoulders of wind-packed snow either side of the trodden line on the crest.
+  const berm = ut > 0 ? 0.27 * Math.exp(-(((ut - 0.80) / 0.42) ** 2)) : 0.20 * Math.exp(-(((-ut - 0.74) / 0.40) ** 2));
+  return lerp(lerp(hs, hc + berm, wc), hp, wp);
+}
+
+// Wind slab: tilted plates with broken joints. Roughly -1.4 .. 1.4.
+function plates(x, z, cell, seed) {
+  const gx = x / cell, gz = z / cell, ix = Math.floor(gx), iz = Math.floor(gz);
+  let d1 = 9, d2 = 9, v1 = 0, v2 = 0;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    const cx = ix + i, cz = iz + j;
+    const r1 = hash2(cx + seed, cz), r2 = hash2(cx, cz + 31 + seed);
+    const dx = gx - (cx + 0.15 + 0.7 * r1), dz = gz - (cz + 0.15 + 0.7 * r2), d = dx * dx + dz * dz;
+    if (d >= d2) continue;
+    const r3 = hash2(cx - 17, cz + 5 * seed), r4 = hash2(cx + 3 * seed, cz - 29);
+    const v = (r3 - 0.5) * 2 + (dx * (r4 - 0.5) + dz * (r1 - 0.5)) * 1.7;
+    if (d < d1) { d2 = d1; v2 = v1; d1 = d; v1 = v; } else { d2 = d; v2 = v; }
+  }
+  const e = Math.sqrt(d2) - Math.sqrt(d1); // 0 on a joint
+  return lerp(0.5 * (v1 + v2), v1, sstep(0, 0.14, e)) - 0.4 * sstep(0.09, 0, e);
 }
 
 // Rounded mounds: one parabolic cap per jittered cell, largest wins.
@@ -127,7 +146,7 @@ function crestLumps(x, z, u) {
 
 // The footprint is sheared along the sun's ground direction so the shadow of
 // its far end crosses the track as one clean line (the film's shadow boundary).
-export const BUTTRESS = { cx: 4.85, cz: -2.7, a: 4.0, b: 2.0, h: 6.5, x0: 0.85 };
+export const BUTTRESS = { cx: 4.85, cz: -3.25, a: 4.0, b: 1.7, h: 6.5, x0: 0.85 };
 const SHEAR = SUN[2] / SUN[0];
 
 function buttressRaw(x, z) {
@@ -195,7 +214,15 @@ function snowRelief(x, z) {
   const fade = sstep(19.0, 13.0, Math.abs(x)) * sstep(NEAR.z0 + 1.5, NEAR.z0 + 8, z) * sstep(NEAR.z1 - 1.5, NEAR.z1 - 8, z);
   if (fade <= 0) return 0;
   const wx = 0.8 * x - 0.6 * z, wz = 0.6 * x + 0.8 * z;
-  return fade * (0.022 * noise2(wx * 0.55, wz * 1.7) + 0.008 * noise2(wx * 1.6, wz * 5.0 + 3.3) + 0.035 * noise2(x * 0.35 + 1.0, z * 0.35));
+  let h = 0.022 * noise2(wx * 0.55, wz * 1.7) + 0.008 * noise2(wx * 1.6, wz * 5.0 + 3.3) + 0.035 * noise2(x * 0.35 + 1.0, z * 0.35);
+  // Broken wind slab near the route; the trodden line itself is packed flat.
+  const near = sstep(9.0, 5.0, Math.abs(x));
+  if (near > 0) {
+    const ut = Math.abs(x - trackX(z));
+    const open = 0.25 + 0.75 * sstep(0.2, 0.5, ut);
+    h += near * open * (0.046 * plates(x, z, 0.47, 3) + 0.10 * sstep(0.4, 0.95, ut) * plates(x + 7.7, z - 3.1, 1.15, 11) + 0.018 * plates(x - 2.2, z + 9.4, 0.19, 5));
+  }
+  return fade * h;
 }
 
 let _rock = 0;
@@ -204,7 +231,7 @@ export const lastRock = () => _rock;
 // The climber's mountain: ridge profile plus buttress, outcrop and relief.
 export function localHeight(x, z) {
   const u = (x - crestX(z)) * crestCos(z);
-  let h = crestY(z) + profile(u, z);
+  let h = crestY(z) + profile(u, z, x - trackX(z));
   _rock = 0;
   const b = buttressRaw(x, z);
   // The rock stops at the left rim of the track.
@@ -224,102 +251,90 @@ export function localHeight(x, z) {
 }
 
 // ------------------------------------------------------------- far terrain
+//
+// Everything beyond the climber's ridge comes from real elevation data (see
+// tools/dem/build_dem.py): an inner grid at 10 m and an outer grid at 100 m,
+// already rotated into this frame. The data is only needed for rendering; the
+// simulation never leaves the baked near region.
 
-const pmax = (a, b, k) => {
-  const d = Math.max(k - Math.abs(a - b), 0) / k;
-  return Math.max(a, b) + d * d * k * 0.25;
-};
+let DEM = null;
+export function setDem(d) { DEM = d; }
+export const getDem = () => DEM;
+export const DEM_BLEND = 130; // metres outside the near region over which the data takes over
 
-export const PEAK = { x: -1830, z: -3170, h: 1175, c: Math.cos(0.78), s: Math.sin(0.78) };
-export const SUMMIT = { x: 380, z: -400, h: 215, c: Math.cos(0.3), s: Math.sin(0.3) };
-
-// Ridge lines as [x, z, height] polylines with a shared flank slope.
-const RIDGES = [
-  // Col beyond the outcrop up to the dark summit, then down toward the sun side.
-  { slope: 1.15, ease: 0.45, pts: [[10, -80, -12], [35, -200, 5], [150, -340, 80], [380, -400, 170], [650, -250, 95], [950, 0, 30], [1250, 500, -70], [1500, 1300, -130]] },
-  // Spur running back from the summit beside the climber's ridge: its west
-  // face is what the climber sees on the right, in shade.
-  { slope: 1.1, ease: 0.4, pts: [[450, 320, 5], [415, 0, 55], [388, -200, 125], [380, -400, 170]] },
-  // Summit massif continuing ahead and round to the pyramidal peak.
-  { slope: 0.95, ease: 0.4, pts: [[380, -400, 170], [700, -1300, 290], [520, -2500, 250], [-400, -3600, 300], [-1100, -3500, 520], [-1830, -3170, 900]] },
-  // North wall of the glacier valley, west of the peak.
-  { slope: 0.9, ease: 0.4, pts: [[-3300, -3350, 330], [-4300, -2900, 600], [-5600, -2300, 700], [-7600, -2500, 480], [-10500, -2000, 560]] },
-  // South wall of the glacier valley, joined to the ridge behind the start.
-  { slope: 0.95, ease: 0.42, pts: [[-300, 620, 20], [-1000, 950, 250], [-1900, 900, 520], [-3300, 1150, 430], [-5000, 1450, 540], [-7200, 1300, 380], [-10000, 1800, 470]] },
-];
-
-function pyramid(x, z, P, slope, e0, e1, ease) {
-  const dx = x - P.x, dz = z - P.z;
-  const pa = Math.abs(P.c * dx + P.s * dz), pb = Math.abs(-P.s * dx + P.c * dz);
-  const dp = 0.62 * Math.max(pa, pb) + 0.27 * (pa + pb);
-  return P.h - (slope * dp - ease * sstepInt(e0, e1, dp));
+function gridCubic(g, x, z) {
+  let gx = (x - g.x0) / g.cell, gz = (z - g.z0) / g.cell;
+  const n = g.n;
+  gx = gx < 1 ? 1 : gx > n - 2.001 ? n - 2.001 : gx;
+  gz = gz < 1 ? 1 : gz > n - 2.001 ? n - 2.001 : gz;
+  const i = gx | 0, j = gz | 0, fx = gx - i, fz = gz - j;
+  // Catmull-Rom weights
+  const wx0 = ((-0.5 * fx + 1) * fx - 0.5) * fx, wx1 = (1.5 * fx - 2.5) * fx * fx + 1, wx2 = ((-1.5 * fx + 2) * fx + 0.5) * fx, wx3 = (0.5 * fx - 0.5) * fx * fx;
+  const wz0 = ((-0.5 * fz + 1) * fz - 0.5) * fz, wz1 = (1.5 * fz - 2.5) * fz * fz + 1, wz2 = ((-1.5 * fz + 2) * fz + 0.5) * fz, wz3 = (0.5 * fz - 0.5) * fz * fz;
+  const h = g.h;
+  let k = (j - 1) * n + i - 1;
+  const r0 = h[k] * wx0 + h[k + 1] * wx1 + h[k + 2] * wx2 + h[k + 3] * wx3; k += n;
+  const r1 = h[k] * wx0 + h[k + 1] * wx1 + h[k + 2] * wx2 + h[k + 3] * wx3; k += n;
+  const r2 = h[k] * wx0 + h[k + 1] * wx1 + h[k + 2] * wx2 + h[k + 3] * wx3; k += n;
+  const r3 = h[k] * wx0 + h[k + 1] * wx1 + h[k + 2] * wx2 + h[k + 3] * wx3;
+  return r0 * wz0 + r1 * wz1 + r2 * wz2 + r3 * wz3;
 }
 
-function ridgeHeight(x, z) {
-  let best = -1e9;
-  for (let r = 0; r < RIDGES.length; r++) {
-    const R = RIDGES[r], P = R.pts;
-    for (let i = 0; i < P.length - 1; i++) {
-      const a = P[i], b = P[i + 1];
-      const ex = b[0] - a[0], ez = b[1] - a[1];
-      const t = clamp(((x - a[0]) * ex + (z - a[1]) * ez) / (ex * ex + ez * ez), 0, 1);
-      const d = Math.hypot(x - (a[0] + ex * t), z - (a[1] + ez * t));
-      const hh = lerp(a[2], b[2], t * t * (3 - 2 * t)) - (R.slope * d - R.ease * sstepInt(250, 900, d));
-      if (hh > best) best = hh;
-    }
-  }
-  best = pmax(best, pyramid(x, z, PEAK, 0.92, 500, 1700, 0.42), 150);
-  best = pmax(best, pyramid(x, z, SUMMIT, 1.45, 60, 330, 0.75), 40);
-  return best;
+// 1 well inside the inner grid, 0 at and beyond its border.
+export function demInnerWeight(x, z) {
+  const I = DEM.inner, e = (I.n - 1) * I.cell;
+  const m = Math.min(x - I.x0, I.x0 + e - x, z - I.z0, I.z0 + e - z);
+  return sstep(60, 460, m);
 }
 
-// 1 near the climber's ridge (kept snow-covered), 0 elsewhere.
-export function snowBias(x, z) {
-  return sstep(150, 45, Math.abs(x - crestX(z))) * sstep(-170, -70, z) * sstep(260, 120, z);
+export function demHeight(x, z) {
+  const w = demInnerWeight(x, z);
+  if (w >= 1) return gridCubic(DEM.inner, x, z);
+  const ho = gridCubic(DEM.outer, x, z);
+  return w <= 0 ? ho : lerp(ho, gridCubic(DEM.inner, x, z), w);
 }
 
-export const GLACIER_Y = -400;
-export const glacierY = (x) => GLACIER_Y + 0.03 * clamp(x + 900, -9000, 0);
-
-let _glacier = 0;
-export const lastGlacier = () => _glacier;
-
-export function macroHeight(x, z) {
-  const local = localHeight(x, z);
-  const rockLocal = _rock;
-  const u = (x - crestX(z)) * crestCos(z);
-  const au = Math.abs(u);
-  const along = Math.max(0, z - 30, -60 - z);
-
-  const gl = glacierY(x);
-  const floor = x < 0 ? gl : lerp(gl, -260 - 0.02 * x, sstep(0, 250, x));
-  let h = pmax(local, floor, 60);
-
-  // Far features fade in well outside the baked near region, so the bake of
-  // localHeight() alone is exact there.
+// 0 inside the baked near region, rising to 1 where the elevation data rules.
+export function demWeight(x, z) {
   const out = Math.hypot(Math.max(0, NEAR.x0 - x, x - NEAR.x1), Math.max(0, NEAR.z0 - z, z - NEAR.z1));
-  const farW = sstep(60, 125, out);
-  const R = Math.hypot(x + 1500, z + 600);
-  if (farW > 0) h = lerp(h, pmax(h, ridgeHeight(x, z), 110), farW);
-  const rangeMask = sstep(7000, 15000, R) * (1 - 0.85 * sstep(2600, 900, Math.abs(z + 500)) * sstep(-2000, -7000, x) * sstep(-17500, -12500, x));
-  if (rangeMask > 0) {
-    const ranges = -1500 + rangeMask * 1000 + rangeMask * 1500 * Math.pow(ridged2((x + 51000) / 12500, (z + 47000) / 12500, 6, 2.1, 0.52), 1.35);
-    h = pmax(h, ranges, 200);
-  }
+  return sstep(0, DEM_BLEND, out);
+}
 
-  const aboveFloor = sstep(0, 200, h - floor);
-  _glacier = 1 - sstep(3, 45, h - floor);
-  const amp = clamp(sstep(40, 300, au) + 0.45 * sstep(0, 220, along), 0, 1);
-  if (amp > 0) {
-    const farAmp = 1 + 1.4 * sstep(1500, 6000, R);
-    const rel = 80 * farAmp * (ridged2(x / 290 + 3.3, z / 290 - 1.7, 6, 2.05, 0.5) - 0.42)
-      + 150 * sstep(500, 1600, Math.hypot(x, z)) * (ridged2(x / 1100 - 7.1, z / 1100 + 4.9, 4, 2.1, 0.5) - 0.5)
-      + 10 * fbm2(x / 47, z / 47, 3)
-      + 2.4 * fbm2(x / 9.5 + 7, z / 9.5, 3);
-    h += amp * rel * (0.08 + 0.92 * aboveFloor);
-  }
-  _rock = rockLocal;
-  return h;
+// The data resolves 10 m. Closer than RELIEF_R the steep ground gets broken
+// rock relief so that nearby crags do not read as smooth cones.
+export const RELIEF_R = 700;
+let _relief = 0;
+export const lastRelief = () => _relief; // 0..1: how much relief was applied
+function rockRelief(x, z, w) {
+  _relief = 0;
+  const d = Math.hypot(x, z + 15);
+  if (d >= RELIEF_R) return 0;
+  const fade = sstep(RELIEF_R, RELIEF_R * 0.55, d) * w;
+  if (fade <= 0) return 0;
+  const e = 6;
+  const gx = (demHeight(x + e, z) - demHeight(x - e, z)) / (2 * e), gz = (demHeight(x, z + e) - demHeight(x, z - e)) / (2 * e);
+  const steep = sstep(0.85, 1.45, Math.hypot(gx, gz));
+  if (steep <= 0) return 0;
+  _relief = fade * steep;
+  const r1 = ridged2(x / 31 + 4.1, z / 31 - 2.7, 4, 2.2, 0.5);
+  const r2 = ridged2(x / 9.5 - 7.3, z / 9.5 + 1.9, 3, 2.3, 0.5);
+  const d0 = 11 * (r1 - 0.5) + 3.2 * (r2 - 0.5);
+  // Bedded rock: flat treads and steep risers every few metres of height.
+  const h = demHeight(x, z) + d0;
+  const T = 13, dip = 0.21 * x + 0.12 * z + 5 * Math.sin(x * 0.031 + z * 0.017) + 3 * Math.sin(z * 0.043 - x * 0.012 + 1.7);
+  const q = (h + dip) / T, qi = Math.floor(q), f = q - qi;
+  const bh = (qi * 0.618034) % 1, a = 0.22 + 0.36 * (bh < 0 ? bh + 1 : bh);
+  const step = T * (qi + sstep(a, 0.96, f)) - dip - h;
+  return _relief * (d0 + 0.85 * step);
+}
+
+// Height of the rendered terrain anywhere.
+export function macroHeight(x, z) {
+  const w = DEM ? demWeight(x, z) : 0;
+  _relief = 0;
+  if (w >= 1) { _rock = 0; return demHeight(x, z) + rockRelief(x, z, 1); }
+  const local = localHeight(x, z);
+  return w <= 0 ? local : lerp(local, demHeight(x, z) + rockRelief(x, z, w), w);
 }
 
 // --------------------------------------------------------------- near bake

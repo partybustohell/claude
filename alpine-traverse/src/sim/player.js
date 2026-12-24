@@ -125,7 +125,7 @@ export class Player {
     if (full > AXE_TILT_MAX) full = AXE_TILT_MAX;
     // Keep the shaft as upright as the arm allows: the smallest lean toward
     // the shoulder that brings the head within a comfortable reach.
-    const want = REACH * 0.86;
+    const want = REACH * 0.95;
     const dist = (ang) => {
       const s = hl > 1e-6 ? Math.sin(ang) / hl : 0;
       return Math.hypot(sx - (t[0] + ax * s * L), sy - (t[1] + Math.cos(ang) * L), sz - (t[2] + az * s * L));
@@ -151,7 +151,7 @@ export class Player {
   // this._rockHit when the only thing in reach is rock.
   _choosePlant(initial = false) {
     const I = this.w.imprints, T = this.w.terrain;
-    const C = initial ? [[0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]] : [[0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
+    const C = initial ? [[0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]] : [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
     this._rockHit = false;
     for (let i = 0; i < C.length; i++) {
       const x = this.px + this.R[0] * C[i][0] + this.F[0] * C[i][1];

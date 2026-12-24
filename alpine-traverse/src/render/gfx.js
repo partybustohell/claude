@@ -21,9 +21,9 @@ void main() {
     uv = mat2(.80, -.60, .60, .80) * uv;
     float warp = fbm(uv * .9 + 3.);
     float n = fbm(uv * vec2(.55, 3.4) + warp * 1.3);
-    float cover = smoothstep(.40, .66, fbm(uv * .33 + 9.));
+    float cover = smoothstep(.34, .60, fbm(uv * .33 + 9.));
     float wisp = fbm(uv * vec2(2.2, 17.) + warp * 2.);
-    float a = smoothstep(.50, .76, n) * cover * (.35 + .65 * wisp) * smoothstep(.015, .22, d.y) * .62;
+    float a = smoothstep(.50, .76, n) * cover * (.35 + .65 * wisp) * smoothstep(.015, .22, d.y) * .88;
     vec3 cc = mix(vec3(.95, .93, .92), vec3(1.25, 1.12, .98), max(dot(d, uSunDir), 0.) * .6 + .25);
     col = mix(col, cc, a);
   }
@@ -129,7 +129,7 @@ export class Gfx {
     this.shared = {
       uSunDir: U(new THREE.Vector3(SUN[0], SUN[1], SUN[2])),
       uSunCol: U(new THREE.Vector3(1.0, 0.79, 0.53).multiplyScalar(3.1)),
-      uSkyAmb: U(new THREE.Vector3(0.25, 0.47, 0.80).multiplyScalar(0.38)),
+      uSkyAmb: U(new THREE.Vector3(0.078, 0.158, 0.315)),
       uBounce: U(new THREE.Vector3(0.78, 0.70, 0.62).multiplyScalar(0.62)),
       uExposure: U(opts.exposure ?? 0.44),
       uRes: U(new THREE.Vector2(1920, 1080)),

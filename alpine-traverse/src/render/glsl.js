@@ -71,15 +71,18 @@ float fbm3(vec3 p) {
 // ---------------------------------------------------------------- sky
 vec3 skyBase(vec3 d) {
   float y = max(d.y, 0.);
-  vec3 zen = vec3(0.024, 0.056, 0.180);
-  vec3 mid = vec3(0.060, 0.125, 0.310);
-  vec3 hor = vec3(0.330, 0.410, 0.540);
-  vec3 c = mix(mid, zen, smoothstep(0., .75, y));
-  c = mix(c, hor, pow(1. - y, 6.));
+  vec3 zen = vec3(0.066, 0.102, 0.172);
+  vec3 mid = vec3(0.150, 0.255, 0.480);
+  vec3 hor = vec3(0.780, 0.900, 0.950);
+  vec3 c = mix(mid, zen, smoothstep(0., .62, y));
+  c = mix(c, hor, pow(1. - y, 7.));
   vec2 sh = normalize(uSunDir.xz);
   float toward = dot(normalize(d.xz + 1e-5), sh);
-  vec3 warm = mix(vec3(0.95, 0.66, 0.46), vec3(1.10, 0.80, 0.50), toward * .5 + .5);
-  c = mix(c, warm, .62 * pow(1. - y, 18.));
+  // Toward the sun the sky is paler and greyer.
+  float l = dot(c, vec3(.3, .5, .2));
+  c = mix(c, vec3(l) * vec3(1.04, 1., .97) * 1.25, .20 * (toward * .5 + .5));
+  vec3 warm = mix(vec3(0.86, 0.70, 0.58), vec3(1.15, 0.86, 0.58), toward * .5 + .5);
+  c = mix(c, warm, .55 * pow(1. - y, 20.));
   return c;
 }
 vec3 skyColor(vec3 d) {
@@ -92,20 +95,24 @@ vec3 skyColor(vec3 d) {
 // Haze toward a view direction: tinted by the sky near the horizon.
 vec3 hazeColor(vec3 d) {
   vec3 hd = normalize(vec3(d.x, max(d.y, 0.) * .35 + .03, d.z));
-  return skyBase(hd) * vec3(.92, .96, 1.04);
+  return skyBase(hd) * vec3(.94, .97, 1.02);
 }
-vec3 applyHaze(vec3 col, vec3 wp, vec3 cam) {
+// lit: how much of the air along the view is in sunlight. Air in the shadow
+// of the mountains only scatters skylight and stays dark.
+vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
   vec3 v = wp - cam;
   float dist = length(v);
-  float h = max(cam.y + wp.y, -900.) * .5;
-  float dens = exp(-max(h + 500., 0.) / 950.);
-  float t = 1. - exp(-dist * dens / 6500.);
+  float h = (cam.y + wp.y) * .5;
+  float dens = exp(-max(h + 1040., 0.) / 1300.);
+  float t = 1. - exp(-dist * dens / 4300.);
   vec3 d = v / dist;
   vec3 hz = hazeColor(d);
   // Low sun lights the haze from behind the viewer's right.
-  hz += vec3(.30, .20, .10) * pow(max(dot(d, uSunDir), 0.), 3.) + vec3(.10, .08, .05);
+  hz += vec3(.30, .20, .10) * pow(max(dot(d, uSunDir), 0.), 3.) + vec3(.08, .06, .04);
+  hz = mix(vec3(.125, .205, .335), hz, lit);
   return mix(col, hz, t);
 }
+vec3 applyHaze(vec3 col, vec3 wp, vec3 cam) { return applyHaze(col, wp, cam, 1.); }
 
 // ------------------------------------------------------------ shadows
 float pcf(highp sampler2DShadow map, vec3 sc, float texel) {
@@ -171,8 +178,8 @@ vec3 rockAlbedo(vec3 wp, float scale, out float crack, out float tread) {
   float layer = floor(bed), fr = fract(bed);
   float tone = hash12(vec2(layer, 3.7));
   float n = fbm3(q * vec3(2.2, 6., 2.2));
-  vec3 a = mix(vec3(.032, .029, .028), vec3(.098, .078, .062), tone * mix(.6, .25, far) + n * mix(.5, .75, far));
-  a = mix(a, vec3(.125, .082, .052), smoothstep(.55, .8, vnoise3(q * .9 + 4.)) * .5); // rusty staining
+  vec3 a = mix(vec3(.030, .031, .034), vec3(.084, .082, .084), tone * mix(.6, .25, far) + n * mix(.5, .75, far));
+  a = mix(a, vec3(.100, .080, .064), smoothstep(.55, .8, vnoise3(q * .9 + 4.)) * .3); // rusty staining
   float joint = abs(vnoise(vec2(q.x + q.z, layer * 7.3) * 1.6) - .5);
   crack = max(smoothstep(.07, .0, abs(fr - .5)), smoothstep(.02, .0, joint) * .8);
   tread = smoothstep(.5, .1, fr);
@@ -210,7 +217,11 @@ vec3 shade(Surf s, vec3 V, float sh) {
   // Snow scatters light forward and sideways: soften the cosine falloff.
   float dif = mix(lam, mix(lam, sqrt(lam), s.soft), s.snow);
   vec3 sun = uSunCol * dif * sh;
-  vec3 amb = (uSkyAmb * (.5 + .5 * s.N.y) + uBounce * (.07 + .93 * pow(1. - max(s.N.y, 0.), 1.5))) * s.ao;
+  vec3 amb = (uSkyAmb * (.5 + .5 * s.N.y) + uBounce * mix(.18, 1., sh) * (.07 + .93 * pow(1. - max(s.N.y, 0.), 1.5))) * s.ao;
+  // The sky is not uniform: the half away from the sun is brighter and bluer,
+  // which is what models relief inside shadow.
+  vec3 fillDir = normalize(vec3(-uSunDir.x, .55, -uSunDir.z));
+  amb += uSkyAmb * .75 * (max(dot(s.N, fillDir), 0.) - .46) * s.ao;
   // Light bleeding through snow keeps shadowed edges from going flat.
   amb += s.snow * uSunCol * .02 * (1. - sh) * s.ao;
   vec3 col = s.alb * (sun + amb);

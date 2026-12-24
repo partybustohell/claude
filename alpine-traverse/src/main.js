@@ -6,14 +6,16 @@ import { ReplayPlayer, Recorder, compileScript } from './sim/replay.js';
 import { referenceScript } from './dev/referenceScript.js';
 import { Gfx } from './render/gfx.js';
 import { Input } from './input.js';
+import { loadAssets } from './render/assets.js';
+import { setDem } from './sim/terrain.js';
 
 const params = new URLSearchParams(location.search);
 const canvas = document.getElementById('view');
 const quality = params.get('q') || 'high';
 const Q = {
-  low: { clipN: 128, staticN: 192, shadowSize: 1024, msaa: false },
-  medium: { clipN: 160, staticN: 256, shadowSize: 2048, msaa: true },
-  high: { clipN: 192, staticN: 256, shadowSize: 2048, msaa: true },
+  low: { clipN: 128, staticN: 192, farN: 256, shadowSize: 1024, msaa: false },
+  medium: { clipN: 160, staticN: 256, farN: 384, shadowSize: 2048, msaa: true },
+  high: { clipN: 192, staticN: 256, farN: 512, shadowSize: 2048, msaa: true },
 }[quality] || {};
 
 function fit() {
@@ -27,8 +29,10 @@ function fit() {
 }
 
 const t0 = performance.now();
+const assets = await loadAssets();
+setDem(assets.dem);
 const world = new World();
-const gfx = new Gfx(canvas, world, Q);
+const gfx = new Gfx(canvas, world, { ...Q, assets });
 const input = new Input(canvas);
 const inp = makeInput();
 let [cw, ch] = fit();

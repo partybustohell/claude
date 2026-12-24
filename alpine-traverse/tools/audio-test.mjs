@@ -326,11 +326,15 @@ async function main() {
       const xs = [];
       for (let k = 0; k < 16; k++) xs.push(await shot(type, arg));
       const m = xs.map(measure);
-      // Similarity between takes: peak normalised cross-correlation of the first two.
-      const a = xs[0], b = xs[1], n = Math.min(a.length, b.length);
-      let best = 0;
-      const ea = Math.sqrt(a.reduce((s, v) => s + v * v, 0)), eb = Math.sqrt(b.reduce((s, v) => s + v * v, 0));
-      for (let lag = -200; lag <= 200; lag += 1) { let s = 0; for (let i = Math.max(0, -lag); i < n - Math.max(0, lag); i += 2) s += a[i] * b[i + lag]; best = Math.max(best, Math.abs((2 * s) / (ea * eb))); }
+      // Similarity between takes: peak normalised cross-correlation within +-4.5 ms, median of four pairs.
+      const pair = (a, b) => {
+        const n = Math.min(a.length, b.length);
+        const ea = Math.sqrt(a.reduce((s, v) => s + v * v, 0)), eb = Math.sqrt(b.reduce((s, v) => s + v * v, 0));
+        let top = 0;
+        for (let lag = -200; lag <= 200; lag++) { let s = 0; for (let i = Math.max(0, -lag); i < n - Math.max(0, lag); i += 2) s += a[i] * b[i + lag]; top = Math.max(top, Math.abs((2 * s) / (ea * eb))); }
+        return top;
+      };
+      const best = median([pair(xs[0], xs[1]), pair(xs[2], xs[3]), pair(xs[4], xs[5]), pair(xs[6], xs[7])]);
       stat[label] = { dur: mean(m.map((v) => v.dur)), pk: mean(m.map((v) => v.pk)), rms: mean(m.map((v) => v.rms)), tone: mean(m.map((v) => v.tone)), cen: mean(m.map((v) => v.cen)), xc: best, durSd: sd(m.map((v) => v.dur)), bad: xs.some((x) => x.some((v) => !Number.isFinite(v))) };
       const q = stat[label];
       console.log(`      ${label.padEnd(30)} above -20 dB for ${f1(q.dur).padStart(6)} ms (sd ${f1(q.durSd)})  peak ${f1(q.pk).padStart(6)}  RMS ${f1(q.rms).padStart(6)} dBFS  centroid ${String(Math.round(q.cen)).padStart(5)} Hz  tonal peak ${f1(q.tone).padStart(5)} dB  take-to-take corr ${q.xc.toFixed(2)}`);
@@ -395,7 +399,7 @@ async function main() {
       console.log(`      heard: rest ${heardRest.length} breaths (${f1((heardRest.length / 2 / 57) * 60)} cycles/min), length ${Math.min(...heardRest.map((x) => x.dur)).toFixed(2)}-${Math.max(...heardRest.map((x) => x.dur)).toFixed(2)} s, peaks ${f1(dB(Math.min(...heardRest.map((x) => x.pk))))}..${f1(dB(Math.max(...heardRest.map((x) => x.pk))))} dBFS`);
       console.log(`             work ${heardWork.length} breaths (${f1((heardWork.length / 2 / 49) * 60)} cycles/min), length ${Math.min(...heardWork.map((x) => x.dur)).toFixed(2)}-${Math.max(...heardWork.map((x) => x.dur)).toFixed(2)} s, peaks ${f1(dB(Math.min(...heardWork.map((x) => x.pk))))}..${f1(dB(Math.max(...heardWork.map((x) => x.pk))))} dBFS`);
       check('breathing rate follows exertion', Math.abs(60 / mean(rest) - 16) < 3 && Math.abs(60 / mean(work) - 34) < 4.5, `${f1(60 / mean(rest))} /min at rest, ${f1(60 / mean(work))} /min working`);
-      check('breath cycles vary', sd(rest) / mean(rest) > 0.05 && sd(work) / mean(work) > 0.05 && new Set(rest.map((v) => v.toFixed(2))).size > rest.length * 0.8, `cycle length sd ${f1((100 * sd(rest)) / mean(rest))} % at rest, ${f1((100 * sd(work)) / mean(work))} % working`);
+      check('breath cycles vary', sd(rest) / mean(rest) > 0.05 && sd(work) / mean(work) > 0.05 && new Set(rest.map((v) => v.toFixed(3))).size >= rest.length - 1, `cycle length sd ${f1((100 * sd(rest)) / mean(rest))} % at rest, ${f1((100 * sd(work)) / mean(work))} % working`);
       check('every scheduled breath is audible', Math.abs(segs.length - br.breaths.length) <= 2, `${segs.length} heard / ${br.breaths.length} scheduled`);
       const bRest = dB(rms(br.M, sr, 3, 60)), bWork = dB(rms(br.M, sr, 70, 120));
       check('breathing deepens with exertion', bWork - bRest > 3, `RMS ${f1(bRest)} dBFS at rest, ${f1(bWork)} dBFS working`);
@@ -462,6 +466,24 @@ async function main() {
       const at = (t) => dB(Math.max(...mhf.subarray(Math.floor(t / 0.005), Math.floor(t / 0.005) + 30))) - dB(median(mhf.subarray(Math.floor(t / 0.005) - 90, Math.floor(t / 0.005) - 4)));
       check('manual clock renders the same scene', mbad === 0 && at(1.5) > 10 && at(3.0) > 10 && man.breaths.length >= 4, `step +${f1(at(1.5))} dB, axe +${f1(at(3.0))} dB over the bed, ${man.breaths.length} breaths, RMS ${f1(dB(rms(man.M, sr, 1, 6)))} dBFS`);
     }
+
+    // Same scene at 48 kHz, the other common device rate.
+    const hi = await render({ script: 'full', sampleRate: 48000 });
+    let hbad = 0;
+    for (let i = 0; i < hi.M.length; i++) if (!Number.isFinite(hi.L[i]) || !Number.isFinite(hi.R[i])) hbad++;
+    const hpk = dB(Math.max(peak(hi.L), peak(hi.R))), hr = dB(rms(hi.M, 48000)), fr0 = dB(rms(full.M, sr));
+    check('48 kHz render matches', hbad === 0 && hpk < -1 && Math.abs(hr - fr0) < 2.5, `RMS ${f1(hr)} dBFS (${f1(fr0)} at 44.1 kHz), peak ${f1(hpk)} dBFS`);
+
+    // Autoplay policy. This Chromium never withholds audio, so the block is imitated in the page (see
+    // startWithoutGesture): start() must come back promptly, stay inert, and work once the gesture arrives.
+    const ng = await page.evaluate(() => window.startWithoutGesture());
+    check('start() while audio is blocked returns promptly and stays inert', ng.blocked.ms < 1000 && ng.blocked.ok === false && ng.blocked.running === false && ng.blocked.voices === 0,
+      `returned ${ng.blocked.ok} after ${Math.round(ng.blocked.ms)} ms, context ${ng.blocked.state}, ${ng.blocked.voices} voices queued`);
+    check('start() after the gesture runs', ng.after.ok === true && ng.after.running === true && ng.after.voices > 0, `context ${ng.after.state}, ${ng.after.voices} voices playing`);
+    await page.click('button[data-ev*="recovered"]');
+    await page.waitForFunction(() => { const b = window.benchState(); return b && b.running; }, null, { timeout: 5000 }).catch(() => {});
+    const afterClick = await page.evaluate(() => window.benchState());
+    check('a click on the bench starts the engine', !!afterClick && afterClick.running, afterClick ? `context ${afterClick.state}` : 'no engine');
 
     check('offline page raised no console errors or warnings', problems.length === 0, problems.slice(0, 5).join(' | '));
     await browser.close(); browser = null;
