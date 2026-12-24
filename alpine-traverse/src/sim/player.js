@@ -14,7 +14,10 @@ export const BODY = {
 };
 const REACH = BODY.upperArm + BODY.foreArm + BODY.grip;
 const AXE_TILT_MAX = 35 * DEG;
-const PICK_YAW = 32;   // the pick's heading left of the way the trunk faces, degrees
+const CRAMPON_PRESS = [[0.036, -0.026], [0.036, 0.026], [0, -0.026], [0, 0.026], [0, 0]];   // sole prints that add up to the crampon's: [ahead, to the right] m
+const CRAMPON_STAND = 0.012;
+const ARM_BACK = 0.2;   // m the free hand goes back when fully stooped
+const PICK_YAW = 42;   // the pick's heading left of the way the trunk faces, degrees
 const NECK_COMFORT = 70 * DEG;
 const SLIP_SLOPE = Math.tan(35 * DEG);
 const FRICTION = 0.42;
@@ -45,11 +48,16 @@ const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
 const HIP_BACK = 0.55;
 const LEG_MAX = (BODY.thigh + BODY.shin - 0.06) * 0.985;   // hip to the ankle point inside the boot shaft
 const ANKLE_UP = 0.16, ANKLE_BACK = 0.045;
-const BOW_DOWN = 0.30, BOW_BACK = 0.22, BOW_DROP = 0.12;   // m: neck down, hips back, hips down in a full bow
+const BOW_DOWN = 0.30, BOW_FWD = 0.2, BOW_BACK = 0.22, BOW_DROP = 0.12;   // m: neck down and forward, hips back, hips down in a full bow
 const BOW_SHOULDER = 0.10;    // m the reaching shoulder comes forward in a full bow
 const BOW_CLEAR = 0.3;      // m the neck stays above the axe head
 const COMFORT = 0.9;      // of full reach: beyond this the body moves rather than the arm
-const PLANT_DEPTH = 0.18;   // m of shaft that goes into the snow
+// m of shaft that goes into the snow. On firm level snow only the spike; up a bank it is driven in
+// PLANT_FIRST and then sinks to PLANT_DEEP as weight comes onto it (SINK_RATE m/s once the hand has settled).
+const PLANT_DEPTH = 0.06, PLANT_DEEP = 0.30, PLANT_FIRST = 0.18, SINK_RATE = 0.3;
+const BANK_A = 0.4, BANK_B = 0.6;     // m the ground at the plant stands above the ground underfoot: where a plant counts as up a bank
+const BANK_OUT = 0.06;                // m further out to the side a plant up a bank goes, clear of the knee
+const LONG_REACH = 0.85;              // m ahead: plants beyond this are for easy ground only
 export const START_PITCH = -65;   // the reference script's first look key must match
 // Up a steep bank the climber takes high steps from one kicked print to the next: full
 // length, leaning into the slope, each boot lifted high and round the standing leg, set in
@@ -57,15 +65,22 @@ export const START_PITCH = -65;   // the reference script's first look key must 
 const STEP_UP_MIN = 0.36;
 const CLIMB_A = 0.6, CLIMB_B = 0.9;       // slope along the heading where that begins and is complete
 const CLIMB_LEAN = 0.1, CLIMB_LIFT = 0.14, CLIMB_T = 0.2, CLIMB_REST = 0.18, SWING_OUT = 0.25;
+// The steps are kicked in level, CLIMB_APART either side of the line with the toes turned out
+// CLIMB_SPLAY, beside the old prints rather than in them (an old print is only used within
+// CLIMB_SNAP); the boot comes up and forward early in the stride (CLIMB_EARLY < 1) and is set in slowly.
+const CLIMB_APART = 0.30, CLIMB_SPLAY = 14 * DEG, CLIMB_EARLY = 0.6, CLIMB_SNAP = 0.05;
+const WIDE = 0.2;             // m between the feet across the line: beyond this the stance is a wide one
+const ONTO = 0.35;            // of the way to the leading foot the weight goes, reaching out to an axe planted well ahead
+const ONTO_FAR = 0.65;        // m ahead of the pelvis the head of a planted axe has to be for that
 // Looking down (pitch between FAR_A and FAR_B, degrees) the axe goes in at arm's length ahead,
 // no higher than PLANT_HIGH above the shoulder, and takes PLANT_FAR_T to place; the hand then
 // settles toward the shoulder as weight comes on.
 const FAR_A = -26, FAR_B = -34, PLANT_HIGH = 0.3;
 const SETTLE_RATE = 2.2, PLANT_FAR_T = 0.42;
-const HOLD_NEAR = 0.9;      // of full reach: where the hand settles once the axe is in
+const HOLD_NEAR = 0.9, HOLD_BANK = 0.8;   // of full reach: where the hand settles once the axe is in; on a shaft sunk into a bank
 // Spike targets as (right, forward) of the pelvis, tried in order.
-const START_PLANTS = [[0.33, 0.60], [0.36, 0.56], [0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
-const FAR_PLANTS = [[0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.36, 0.56], [0.38, 0.48], [0.38, 0.40], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
+const START_PLANTS = [[0.33, 0.62], [0.36, 0.56], [0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
+const FAR_PLANTS = [[0.36, 0.95], [0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.36, 0.56], [0.38, 0.48], [0.38, 0.40], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 const NEAR_PLANTS = [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 
 export class Player {
@@ -88,6 +103,7 @@ export class Player {
     const a = mk(pl), b = mk(pr);
     this.feet = a.x <= b.x ? [a, b] : [b, a];
     if (Math.abs(a.x - b.x) < 0.06) { this.feet[0].x -= 0.04; this.feet[1].x += 0.04; }
+    for (let s = 0; s < 2; s++) this._press(this.feet[s], s === 0 ? -1 : 1, 0);
 
     this.torsoYaw = 0;
     this.headYaw = -14 * DEG;
@@ -114,11 +130,12 @@ export class Player {
     this.lhx = 0; this.lhy = 0; this.lhz = 0;
 
     // The axe starts planted in sunlit snow on the right, beside the track.
-    this.axe = { state: 'planted', t: 0, tip: [0, 0, 0], grip: [0, 0, 0], pick: [0, 0], latched: true, depth: PLANT_DEPTH, from: null, to: null, cool: 0, gv: [0, 0, 0], bowCap: 1, settle: 1 };
+    this.axe = { state: 'planted', t: 0, tip: [0, 0, 0], grip: [0, 0, 0], pick: [0, 0], latched: true, depth: PLANT_DEPTH, deep: 0, sunk: 0, from: null, to: null, cool: 0, gv: [0, 0, 0], bowCap: 1, settle: 1 };
     this._frame();
     const tgt = this._choosePlant(true) || { x: this.px + 0.34, z: this.pz - 0.28 };
     this.axe.bowCap = 0;
     const ty = I.surface(tgt.x, tgt.z);
+    this.axe.depth = this._plantDepth(tgt.x, tgt.z);
     this.axe.tip = [tgt.x, ty - this.axe.depth, tgt.z];
     this.axe.grip = [tgt.x, ty - this.axe.depth + BODY.axeLen, tgt.z];
     this._setPick();
@@ -129,6 +146,7 @@ export class Player {
     this._solveGrip();
     // Left hand starts at its rest target (see update()).
     this.lhx = this.sLx - this.R[0] * 0.22 + this.F[0] * 0.075; this.lhy = this.sLy - 0.47; this.lhz = this.sLz - this.R[1] * 0.22 + this.F[1] * 0.075;
+    this.onto = 0;
     this._writePose();
   }
 
@@ -170,7 +188,7 @@ export class Player {
   // Neck, hip centre, trunk axes and right shoulder for a given lunge and bow.
   _posture(lam, bw) {
     const F = this.F, R = this.R, u0 = this.u0, st = this.stoop, NK = BODY.neckUp;
-    const sf = STOOP_FWD * st * (1 - lam), sd = STOOP_DROP * st * st + BOW_DOWN * bw;
+    const sf = STOOP_FWD * st * (1 - lam) + BOW_FWD * bw, sd = STOOP_DROP * st * st + BOW_DOWN * bw;
     const nx = this.px + u0[0] * NK + F[0] * sf, ny = this.py + u0[1] * NK - sd, nz = this.pz + u0[2] * NK + F[1] * sf;
     const hb = HIP_BACK * st * (1 - lam) + BOW_BACK * bw;
     let hx = this.px - F[0] * hb, hy = this.py - BOW_DROP * bw, hz = this.pz - F[1] * hb;
@@ -203,7 +221,8 @@ export class Player {
     let lamT = 0, bowT = 0;
     const t = A.state === 'planted' ? A.tip : A.state === 'planting' ? A.to : null;
     if (t && !this.slide && !this.fall) {
-      const gx = t[0], gy = t[1] + BODY.axeLen, gz = t[2], c = REACH * COMFORT;
+      // The body comes to where the axe went in; as the shaft sinks under the hand the arm follows it down.
+      const gx = t[0], gy = t[1] + BODY.axeLen + (A.state === 'planted' ? A.sunk : 0), gz = t[2], c = REACH * COMFORT;
       const dist = (l, b) => { this._posture(l, b); return Math.hypot(this.sRx - gx, this.sRy - gy, this.sRz - gz); };
       const d0 = dist(0, 0);
       if (d0 > c) {
@@ -234,6 +253,12 @@ export class Player {
   get sway() { return 0; }
 
   // ------------------------------------------------------------------- axe
+
+  // How much of the shaft goes in at (x, z).
+  _plantDepth(x, z) {
+    const T = this.w.terrain, up = T.height(x, z) - T.height(this.px, this.pz);
+    return lerp(PLANT_DEPTH, PLANT_DEEP, sstep(BANK_A, BANK_B, up));
+  }
 
   _setPick() {
     const a = this.torsoYaw + PICK_YAW * DEG;
@@ -268,7 +293,7 @@ export class Player {
   // drawn in toward the shoulder (settle, 0..1).
   _solveGrip() {
     const A = this.axe;
-    const d = this._gripFor(this.sRx, this.sRy, this.sRz, A.grip, A.tip, REACH * lerp(0.95, HOLD_NEAR, A.settle));
+    const d = this._gripFor(this.sRx, this.sRy, this.sRz, A.grip, A.tip, REACH * lerp(0.95, A.deep > PLANT_DEPTH + 0.1 ? HOLD_BANK : HOLD_NEAR, A.settle));
     this.gripDist = d;
     return d;
   }
@@ -286,20 +311,22 @@ export class Player {
     this._rockHit = false;
     let res = null;
     for (let i = 0; i < C.length && !res; i++) {
-      const x = this.px + this.R[0] * C[i][0] + this.F[0] * C[i][1];
-      const z = this.pz + this.R[1] * C[i][0] + this.F[1] * C[i][1];
+      let x = this.px + this.R[0] * C[i][0] + this.F[0] * C[i][1];
+      let z = this.pz + this.R[1] * C[i][0] + this.F[1] * C[i][1];
+      if (C[i][1] > 0.5 && this._plantDepth(x, z) > PLANT_DEPTH + 0.05) { x += this.R[0] * BANK_OUT; z += this.R[1] * BANK_OUT; }
       if (!I.inside(x, z)) continue;
       if (T.rockAt(x, z) > 0.4) { this._rockHit = true; continue; }
       if (I.offset(x, z) < -0.07) continue; // inside the trench: no purchase for a cane
-      const sy = I.surface(x, z), gy = sy - PLANT_DEPTH + BODY.axeLen;
+      const depth = this._plantDepth(x, z), d0 = Math.min(depth, PLANT_FIRST), sy = I.surface(x, z), gy = sy - d0 + BODY.axeLen;
+      if (C[i][1] > LONG_REACH && depth > PLANT_DEPTH + 0.05) continue;
       if (gy > this.s0y + (C[i][1] > 0.5 ? PLANT_HIGH : 0.05)) continue;   // up a bank the far plant goes in above the shoulder
-      tip[0] = x; tip[1] = sy - PLANT_DEPTH; tip[2] = z;
+      tip[0] = x; tip[1] = sy - d0; tip[2] = z;
       // Within reach as the body stands, or as it could come to it.
       for (let k = 0; k < 4 && !res; k++) {
         if (k > 0 && !(C[i][1] > 0.5)) break;
         this._posture(k & 1 ? 1 : keepL, k & 2 ? far : keepB);
         if (k === 0 ? Math.hypot(this.sRx - x, this.sRy - 0.14 - gy, this.sRz - z) <= REACH * 0.98
-          : this._gripFor(this.sRx, this.sRy, this.sRz, out, tip) <= REACH * 0.97) res = { x, z, far: C[i][1] > 0.5 ? far : 0 };
+          : this._gripFor(this.sRx, this.sRy, this.sRz, out, tip) <= REACH * 0.97) res = { x, z, depth, far: C[i][1] > 0.5 ? far : 0 };
       }
     }
     this._posture(keepL, keepB);
@@ -314,14 +341,20 @@ export class Player {
 
     if (A.state === 'planted') {
       A.settle += (1 - A.settle) * (1 - Math.exp(-SETTLE_RATE * dt));
+      // Up a bank the shaft sinks further as the climber's weight comes onto it.
+      if (A.deep > A.depth) {
+        const d = Math.min(A.deep - A.depth, SINK_RATE * dt * sstep(0.55, 0.7, A.settle));
+        A.depth += d; A.tip[1] -= d; A.sunk += d;
+      }
       this._solveGrip();
       if (!want) { A.state = 'withdrawing'; A.t = 0; A.from = A.tip.slice(); ev.push({ type: 'axeWithdraw', x: A.tip[0], y: A.tip[1], z: A.tip[2] }); }
     } else if (A.state === 'withdrawing') {
+      const pull = Math.max(0.17, A.depth - 0.01);   // all but the tip of the spike comes out along the shaft
       A.t += dt / 0.2;
       const k = smooth(clamp(A.t, 0, 1));
       const ux = A.grip[0] - A.tip[0], uy = A.grip[1] - A.tip[1], uz = A.grip[2] - A.tip[2];
       const ul = Math.hypot(ux, uy, uz) || 1;
-      A.tip[0] = A.from[0] + (ux / ul) * 0.17 * k; A.tip[1] = A.from[1] + (uy / ul) * 0.17 * k; A.tip[2] = A.from[2] + (uz / ul) * 0.17 * k;
+      A.tip[0] = A.from[0] + (ux / ul) * pull * k; A.tip[1] = A.from[1] + (uy / ul) * pull * k; A.tip[2] = A.from[2] + (uz / ul) * pull * k;
       A.grip[0] = A.tip[0] + (ux / ul) * L; A.grip[1] = A.tip[1] + (uy / ul) * L; A.grip[2] = A.tip[2] + (uz / ul) * L;
       if (A.t >= 1) { A.state = 'carried'; A.gv = [0, 0, 0]; }
     } else if (A.state === 'planting') {
@@ -344,7 +377,7 @@ export class Player {
       if (A.t >= 1) {
         A.state = 'planted'; A.settle = 0;
         A.tip[0] = to[0]; A.tip[1] = to[1]; A.tip[2] = to[2];
-        I.stampHole(to[0], to[2], 0.015, A.depth);
+        I.stampHole(to[0], to[2], 0.015, Math.max(A.depth, A.deep));
         this._solveGrip();
         this.bobV -= 0.05;
         ev.push({ type: 'axePlant', x: to[0], y: to[1], z: to[2], depth: A.depth });
@@ -370,7 +403,7 @@ export class Player {
         const tgt = this.slide ? this._arrestTarget() : this._choosePlant();
         if (tgt) {
           const sy = I.surface(tgt.x, tgt.z);
-          A.state = 'planting'; A.t = 0; A.dur = this.slide ? 0.16 : tgt.far > 0.5 ? PLANT_FAR_T : 0.26; A.depth = this.slide ? 0.1 : PLANT_DEPTH;
+          A.state = 'planting'; A.t = 0; A.dur = this.slide ? 0.16 : tgt.far > 0.5 ? PLANT_FAR_T : 0.26; A.depth = this.slide ? 0.1 : Math.min(tgt.depth, PLANT_FIRST); A.deep = this.slide ? 0 : tgt.depth; A.sunk = 0;
           A.bowCap = tgt.far || 0;
           A.from = A.tip.slice(); A.to = [tgt.x, sy - A.depth, tgt.z];
         } else {
@@ -424,7 +457,12 @@ export class Player {
       let L = realign ? 0 : fwdness > 0.5 ? 0.42 : fwdness < -0.5 ? 0.26 : 0.23;
       const steep = realign ? 0 : sstep(CLIMB_A, CLIMB_B, sd);
       L *= lerp(clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1), 1, steep);
-      let tx = U.x + dirx * L + R[0] * side * 0.13, tz = U.z + dirz * L + R[1] * side * 0.13;
+      // Feet a normal width apart; kicked in either side of the line up a bank; and coming off
+      // a wide stance the foot goes back to the line the body is on, not out beside the other one.
+      const wide = side * ((foot.x - U.x) * R[0] + (foot.z - U.z) * R[1]);
+      const apart = lerp(wide > WIDE ? 0.5 * wide + 0.065 : 0.13, CLIMB_APART, steep);
+      if (wide > WIDE) L *= lerp(0.9, 1, steep);   // and the stride is a little shorter
+      let tx = U.x + dirx * L + R[0] * side * apart, tz = U.z + dirz * L + R[1] * side * apart;
       const lat = (tx - U.x) * R[0] + (tz - U.z) * R[1];
       if (side * lat < 0.09) { const fix = side * 0.09 - lat; tx += R[0] * fix; tz += R[1] * fix; }
       // Walking forward, lean toward the existing groove: find the centre of the
@@ -438,7 +476,7 @@ export class Player {
           if (d > 0) { sw += d; su += d * u; }
         }
         if (sw > 0.25) {
-          const want = (mx - tx) * R[0] + (mz - tz) * R[1] + su / sw + side * 0.065;
+          const want = (mx - tx) * R[0] + (mz - tz) * R[1] + su / sw + side * 0.5 * apart;
           const nudge = clamp(want, -0.05, 0.05);
           tx += R[0] * nudge; tz += R[1] * nudge;
           const lat2 = (tx - U.x) * R[0] + (tz - U.z) * R[1];
@@ -452,7 +490,7 @@ export class Player {
       // Favour an existing depression close to where the player is steering.
       let yawT = this.torsoYaw, yT, comp, print = null;
       if (!realign) {
-        print = I.findPrint(tx, tz, 0.14, (p) => {
+        print = I.findPrint(tx, tz, steep > 0.5 ? CLIMB_SNAP : 0.14, (p) => {
           if (p === foot.print || p === U.print) return false;
           const ux = p.x - U.x, uz = p.z - U.z;
           if (ux * ux + uz * uz < 0.0289) return false;
@@ -467,6 +505,7 @@ export class Player {
         yT = print.y - (print.fresh ? 0.002 : 0.006);
         comp = 1;
       } else {
+        yawT -= side * CLIMB_SPLAY * steep;
         const fx = -Math.sin(yawT), fz = -Math.cos(yawT), rx = Math.cos(yawT), rz = -Math.sin(yawT);
         const s0 = I.surface(tx, tz), s1 = I.surface(tx + fx * 0.11, tz + fz * 0.11), s2 = I.surface(tx - fx * 0.11, tz - fz * 0.11);
         const s3 = I.surface(tx + rx * 0.04, tz + rz * 0.04), s4 = I.surface(tx - rx * 0.04, tz - rz * 0.04);
@@ -495,8 +534,8 @@ export class Player {
       if (!print) {
         const fx = -Math.sin(yawT), fz = -Math.cos(yawT);
         const gg = T.gradient(tx, tz, 0.12);
-        pitch = clamp(Math.atan(gg[0] * fx + gg[1] * fz), -0.3, 0.3) * (1 - comp * 0.6);
-        roll = clamp(Math.atan(gg[0] * Math.cos(yawT) - gg[1] * Math.sin(yawT)), -0.2, 0.2) * (1 - comp * 0.6);
+        pitch = clamp(Math.atan(gg[0] * fx + gg[1] * fz), -0.3, 0.3) * (1 - comp * 0.6) * (1 - steep);   // a kicked step is level
+        roll = clamp(Math.atan(gg[0] * Math.cos(yawT) - gg[1] * Math.sin(yawT)), -0.2, 0.2) * (1 - comp * 0.6) * (1 - steep);
       }
       // Clearance over rims along the path.
       let maxS = -1e9;
@@ -520,13 +559,23 @@ export class Player {
     return false;
   }
 
+  // A crampon is wider and longer than the sole it is strapped to, and on trodden snow its points
+  // hold the sole a little off the floor of the print: the boot presses the outline of the frame
+  // and front points, CRAMPON_STAND below the sole.
+  _press(f, side, rim) {
+    const I = this.w.imprints, fx = -Math.sin(f.yaw), fz = -Math.cos(f.yaw), rx = Math.cos(f.yaw), rz = -Math.sin(f.yaw);
+    for (const [a, b] of CRAMPON_PRESS) {
+      I.stampBoot(f.x + fx * a + rx * b, f.z + fz * a + rz * b, f.yaw, side, f.y - CRAMPON_STAND, { rim, points: a === 0 && b === 0 });
+    }
+  }
+
   _plant(ev) {
     const g = this.g, I = this.w.imprints, T = this.w.terrain, rng = this.w.rng;
     const s = g.foot, foot = this.feet[s], to = g.to, side = s === 0 ? -1 : 1;
     foot.x = to.x; foot.y = to.y; foot.z = to.z; foot.yaw = to.yaw; foot.pitch = to.pitch; foot.roll = to.roll;
     foot.planted = true;
     const onRock = g.rock > 0.5;
-    if (!onRock) I.stampBoot(to.x, to.z, to.yaw, side, to.y, { rim: g.comp < 0.5 ? 1 : 0.25, points: true });
+    if (!onRock) this._press(foot, side, g.comp < 0.5 ? 1 : 0.25);
     foot.print = g.print || (onRock ? null : I.addPrint({ x: to.x, z: to.z, yaw: to.yaw, y: to.y, fresh: true }));
     const stepLen = Math.hypot(to.x - g.from.x, to.z - g.from.z);
     this.walked += stepLen * 0.5;
@@ -539,7 +588,7 @@ export class Player {
     g.pause = (rng() < 0.22 ? 0.1 + 0.22 * rng() : 0.015 + 0.07 * rng()) + CLIMB_REST * (g.steep || 0);
 
     // Purchase: compacted prints hold; an uncompacted step on the steep lip slides.
-    if (!g.print && g.comp < 0.5 && !onRock && !g.realign) {
+    if (!g.print && g.comp < 0.5 && !onRock && !g.realign && !(g.steep > 0.5)) {   // a step kicked straight into a bank holds
       const gr = T.gradient(to.x, to.z, 0.3);
       const sl = Math.hypot(gr[0], gr[1]);
       if (sl > SLIP_SLOPE) this._startSlide(gr, sl, ev);
@@ -604,7 +653,7 @@ export class Player {
           f.yaw = this.torsoYaw; f.pitch = 0; f.roll = 0;
           f.x = this.px + this.R[0] * side * 0.1; f.z = this.pz + this.R[1] * side * 0.1;
           f.y = I.surface(f.x, f.z) - 0.09;
-          I.stampBoot(f.x, f.z, f.yaw, side, f.y, { rim: 1, points: true });
+          this._press(f, side, 1);
           f.print = I.addPrint({ x: f.x, z: f.z, yaw: f.yaw, y: f.y, fresh: true });
           f.planted = true;
           ev.push({ type: 'foot', side, x: f.x, y: f.y, z: f.z, comp: 0, rock: 0, len: 0.2, yaw: f.yaw, kick: true });
@@ -671,7 +720,7 @@ export class Player {
       this._updateSlide(dt, ev);
     } else if (g.phase === 'swing') {
       g.t += dt / g.dur;
-      const t = clamp(g.t, 0, 1), e = smooth(t);
+      const t = clamp(g.t, 0, 1), e = smooth(Math.pow(t, lerp(1, CLIMB_EARLY, g.steep || 0)));
       const f = this.feet[g.foot], a = g.from, b = g.to;
       const arc = Math.sin(Math.PI * t), out = g.out * arc * arc;
       f.x = lerp(a.x, b.x, e) + this.R[0] * out; f.z = lerp(a.z, b.z, e) + this.R[1] * out;
@@ -712,6 +761,11 @@ export class Player {
       if (this.strainT <= 0) { this.strainT = 0.9; ev.push({ type: 'strain' }); }
     } else this.strainT = 0;
 
+    // Reaching out to an axe planted well ahead, the weight comes onto the leading foot.
+    {
+      const A = this.axe, far = A.state === 'planting' ? A.dur > 0.3 : A.state === 'planted' && (A.grip[0] - this.px) * this.F[0] + (A.grip[2] - this.pz) * this.F[1] > ONTO_FAR;
+      this.onto += ((far ? 1 : 0) - this.onto) * (1 - Math.exp(-5 * dt));
+    }
     // Pelvis follows the support, biased toward the weight-bearing leg.
     if (g.phase !== 'slide') {
       let tx, tz, ty, spread;
@@ -719,11 +773,12 @@ export class Player {
       spread = Math.hypot(L.x - Rf.x, L.z - Rf.z);
       if (g.phase === 'swing') {
         const U = this.feet[1 - g.foot], S = this.feet[g.foot];
-        const bias = 0.5 + 0.3 * Math.sin(Math.PI * clamp(g.t * 1.08, 0, 1));
+        let bias = 0.5 + 0.3 * Math.sin(Math.PI * clamp(g.t * 1.08, 0, 1));
+        bias = Math.max(bias, 0.5 + ONTO * this.onto);
         tx = U.x * bias + S.x * (1 - bias); tz = U.z * bias + S.z * (1 - bias);
         ty = U.y * bias + lerp(g.from.y, g.to.y, smooth(clamp(g.t, 0, 1))) * (1 - bias);
       } else {
-        const wgt = g.phase === 'settle' ? 0.5 + 0.14 * (1 - g.t / g.settleDur) : 0.5;
+        const wgt = Math.max(g.phase === 'settle' ? 0.5 + 0.14 * (1 - g.t / g.settleDur) : 0.5, 0.5 + ONTO * this.onto);
         const A = this.feet[g.last], B = this.feet[1 - g.last];
         tx = A.x * wgt + B.x * (1 - wgt); tz = A.z * wgt + B.z * (1 - wgt);
         ty = A.y * wgt + B.y * (1 - wgt);
@@ -756,9 +811,9 @@ export class Player {
     this._solveReach(dt);
     if (this.axe.state === 'planted') this._solveGrip();
     // Left arm hangs plumb from the shoulder, held a little out from the hip for balance,
-    // and swings against the stride: looking down, the hand shows at the frame edge only
-    // on its forward swing.
-    const la = 0.075 - Math.sin(this.swing) * 0.075;
+    // and swings against the stride. Bowed over to look at the feet it goes back as a
+    // counterweight, out of the bottom of the view.
+    const la = 0.075 - Math.sin(this.swing) * 0.075 - ARM_BACK * this.stoop;
     const lx = this.sLx - this.R[0] * 0.22 + this.F[0] * la;
     const ly = this.sLy - 0.47;
     const lz = this.sLz - this.R[1] * 0.22 + this.F[1] * la;
