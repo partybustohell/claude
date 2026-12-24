@@ -74,29 +74,43 @@ export function crestY(z) {
   return y;
 }
 
+// How far the edge of the crest top stands out beyond its narrowest: the top
+// is broad where the step comes up onto it and keeps changing width after.
+// The left lip stays close to the track just past the step.
+function lipOut(z, side) {
+  if (side < 0) return 0.6 * sstep(-7.0, -8.1, z) * sstep(-9.9, -8.8, z) + 0.5 * sstep(-10.5, -12.5, z) * Math.max(0, 0.15 + noise2(z * 0.23, 4.4));
+  return 0.35 * sstep(-6.0, -7.4, z) * (0.6 + noise2(z * 0.21, 7.7));
+}
+
 // Cross-section relative to the crest line; u < 0 is the left (basin) side.
+// The crest is a broad rounded top: the forms that stand on it are added by
+// snowForms(). At the start the route lies in a trench with broken walls.
 function profile(u, z, ut) {
   const wc = sstep(-4.0, -6.3, z); // 0: start ledge, 1: crest
   const wp = sstep(-21.6, -23.2, z) * sstep(-29.0, -26.6, z); // stopping place
   const wr = sstep(-1.4, 0.4, z); // right flank opens behind the buttress
+  const wb = sstep(-2.1, -3.5, z); // up the bank the trench walls die out
   let hs, hc, hp;
   if (u < 0) {
     const s = -u;
     const e1 = sstepInt(40, 260, s), e2 = 0.3 * sstepInt(260, 700, s);
-    // Rounded snow bulge beside the trench, then the roll-off into the basin.
-    hs = 0.36 * (Math.exp(-(((s - 0.85) / 0.5) ** 2)) - 0.0556) - 0.03 * s - 1.45 * sstepInt(1.15, 2.4, s) + 0.86 * e1 + e2;
-    hc = -(0.1 * s + 1.5 * sstepInt(0.45, 1.5, s)) + 0.98 * e1 + e2;
+    // Left wall of the trench (its line wanders), a rounded bank, then the roll-off into the basin.
+    const sw = s + 0.05 * noise2(z * 1.9 + 4.1, 2.7) + 0.022 * noise2(z * 5.3, 9.2);
+    hs = (0.2 - 0.13 * wb) * sstep(0.19, 0.33 + 0.04 * wb, sw) + 0.14 * (Math.exp(-(((s - 0.9) / 0.5) ** 2)) - 0.0392) - 0.03 * s - 1.45 * sstepInt(1.15, 2.4, s) + 0.86 * e1 + e2;
+    const a0 = 0.62 + lipOut(z, -1);
+    hc = -(0.1 * s + 1.5 * sstepInt(a0, a0 + 0.93, s)) + 0.98 * e1 + e2;
     hp = -(0.04 * s + 1.5 * sstepInt(1.4, 3.0, s)) + 0.92 * e1 + e2;
   } else {
     const s = u;
     const e = 0.6 * sstepInt(110, 300, s);
-    hs = 0.36 * sstep(0.17, 0.64, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
-    hc = -(0.06 * s + 0.79 * sstepInt(0.5, 2.4, s)) + e;
+    // Right wall, then a low bench of hard snow that climbs gently toward the rock.
+    const sw = s + 0.045 * noise2(z * 1.7 - 7.3, 6.1) + 0.02 * noise2(z * 4.9, 1.4);
+    hs = (0.125 - 0.01 * wb) * sstep(0.18, 0.3 + 0.04 * wb, sw) - 0.025 * (s > 0.34 ? Math.min(s, 4) - 0.34 : 0) + 0.3 * sstep(4.5, 9, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
+    const a0 = 1.3 + lipOut(z, 1);
+    hc = -(0.06 * s + 0.79 * sstepInt(a0, a0 + 1.7, s)) + e;
     hp = -(0.03 * s + 0.82 * sstepInt(2.0, 4.2, s)) + e;
   }
-  // Shoulders of wind-packed snow either side of the trodden line on the crest.
-  const berm = ut > 0 ? 0.27 * Math.exp(-(((ut - 0.80) / 0.42) ** 2)) : 0.20 * Math.exp(-(((-ut - 0.74) / 0.40) ** 2));
-  return lerp(lerp(hs, hc + berm, wc), hp, wp);
+  return lerp(lerp(hs, hc, wc), hp, wp);
 }
 
 // Wind slab: tilted plates with broken joints. Roughly -1.4 .. 1.4.
@@ -116,30 +130,143 @@ function plates(x, z, cell, seed) {
   return lerp(0.5 * (v1 + v2), v1, sstep(0, 0.14, e)) - 0.4 * sstep(0.09, 0, e);
 }
 
-// Rounded mounds: one parabolic cap per jittered cell, largest wins.
-function blobs(x, z, cell, seed) {
-  const ix = Math.floor(x / cell), iz = Math.floor(z / cell);
-  let h = 0;
-  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-    const cx = ix + i, cz = iz + j;
-    const r1 = hash2(cx + seed, cz), r2 = hash2(cx, cz + 57 + seed), r3 = hash2(cx - 91, cz + 3 * seed);
-    const R = cell * (0.4 + 0.32 * r3);
-    const dx = x - (cx + 0.2 + 0.6 * r1) * cell, dz = z - (cz + 0.2 + 0.6 * r2) * cell;
-    const d2 = (dx * dx + dz * dz) / (R * R);
-    if (d2 < 1) { const v = R * 0.6 * (0.45 + 0.55 * r1) * (1 - d2) * (1 + 0.35 * d2); if (v > h) h = v; }
+// Wind-built forms beside the route: drifts and pillows (h > 0) and scoops
+// (h < 0). Each is a rounded whaleback in its own frame: long axis turned `yaw`
+// from the route toward the right, half-length a, half-width b on its left and
+// c on its right (a short side reads as a rolled edge), plateau `top` (1 = bell,
+// 0.5 = flat-topped pillow). Few, large and irregular: sizes 0.3 to 1 m.
+const FORMS = (() => {
+  const rng = makeRng(9051);
+  const L = [];
+  const add = (u, z, a, b, c, yawDeg, h, top = 0.8, warp = 0.1) => {
+    const yaw = yawDeg * DEG;
+    L.push({ x: trackX(z) + u, z, ia: 1 / a, ib: 1 / b, ic: 1 / c, sn: Math.sin(yaw), cs: Math.cos(yaw), h, top, warp, seed: 1.7 + L.length * 3.31, r: Math.max(a, b, c) + warp + 0.05 });
+  };
+  // Start, right of the trench: the pillow the axe stands in, the scoop below
+  // it, and low dunes on the bench.
+  add(0.7, -0.7, 0.6, 0.4, 0.42, -8, 0.1, 0.5, 0.09);
+  add(0.8, 0.16, 0.22, 0.36, 0.3, 78, -0.065, 0.7, 0.1);
+  add(0.82, 0.9, 0.46, 0.4, 0.3, 24, 0.08, 0.75, 0.14);
+  add(0.66, -1.85, 0.36, 0.3, 0.26, 18, 0.05, 0.8, 0.14);
+  add(1.55, -1.35, 0.9, 0.5, 0.2, -36, 0.06, 0.85, 0.2);
+  add(1.7, 0.3, 0.8, 0.2, 0.5, -22, 0.06, 0.85, 0.2);
+  add(1.25, -0.1, 0.3, 0.3, 0.2, 55, -0.045, 0.9, 0.12);
+  add(2.5, -0.6, 0.9, 0.5, 0.25, -44, 0.07, 0.85, 0.2);
+  add(2.5, 1.3, 0.8, 0.3, 0.5, -16, 0.07, 0.85, 0.2);
+  // Start, left of the trench: lumpy bank of old debris.
+  add(-0.72, -0.42, 0.46, 0.3, 0.34, 12, 0.11, 0.6);
+  add(-0.7, -1.5, 0.52, 0.3, 0.3, -10, 0.12, 0.65);
+  add(-0.74, 0.62, 0.45, 0.3, 0.3, 20, 0.1, 0.6);
+  add(-1.3, -0.95, 0.6, 0.3, 0.4, 35, 0.09, 0.8, 0.14);
+  add(-1.25, 0.25, 0.55, 0.35, 0.3, -25, 0.08, 0.8, 0.14);
+  add(-0.98, -0.18, 0.22, 0.2, 0.25, 70, -0.05, 0.9);
+  // The bank: a smooth dome right of the track, rounded lumps to its left.
+  add(0.6, -3.5, 1.25, 0.42, 0.4, 0, 0.07, 1.0, 0.05);
+  add(-0.62, -2.75, 0.5, 0.3, 0.3, 8, 0.1, 0.7);
+  add(-0.74, -3.8, 0.55, 0.32, 0.36, -14, 0.13, 0.7);
+  add(-0.66, -4.85, 0.5, 0.36, 0.3, 16, 0.12, 0.75);
+  add(-1.3, -3.3, 0.6, 0.4, 0.3, 30, 0.1, 0.85, 0.14);
+  // Top of the step. Nothing tall on the right here: this is where the track
+  // comes out of the buttress shadow into the sun.
+  add(-0.74, -5.9, 0.62, 0.38, 0.4, 24, 0.2, 0.7, 0.12);
+  add(0.9, -5.7, 0.7, 0.45, 0.5, -20, 0.06, 1.0);
+  // Two landmarks just past the top of the step.
+  add(0.98, -8.05, 0.72, 0.42, 0.66, 14, 0.28, 0.7, 0.12);
+  add(-0.86, -7.5, 0.6, 0.5, 0.34, -12, 0.24, 0.8, 0.12);
+  // The crest: drifts on the banks either side of the trodden line, turned a
+  // little away from it. The side facing the line is the steep one. On the
+  // left they are fewer, larger and smoother.
+  for (const side of [-1, 1]) {
+    let z = side < 0 ? -6.9 : -6.6;
+    while (z > -35.5) {
+      const big = rng() < (side < 0 ? 0.6 : 0.35);
+      const a = big ? rng.range(0.45, 0.75) : rng.range(0.2, 0.4);
+      const inner = big ? rng.range(0.24, 0.36) : rng.range(0.14, 0.26);
+      const outer = (big ? rng.range(0.4, 0.62) : rng.range(0.2, 0.4)) * (side < 0 ? 0.8 : 1);
+      const yaw = side * rng.range(0, 50);
+      const u = side * ((side < 0 ? 0.6 : 0.62) + (big ? 0.08 : 0) + rng.range(-0.12, 0.25));
+      const h = (big ? rng.range(0.16, 0.3) : rng.range(0.07, 0.16)) * (side < 0 ? 1 : 0.8);
+      add(u, z, a, side > 0 ? inner : outer, side > 0 ? outer : inner, yaw, h, rng.range(0.45, 0.95), rng.range(0.06, 0.14));
+      // Now and then a second, lower form outside the first.
+      if (rng() < 0.45) add(u + side * rng.range(0.4, 0.7), z + rng.range(-0.35, 0.35), rng.range(0.25, 0.5), rng.range(0.18, 0.32), rng.range(0.18, 0.32), side * rng.range(20, 70), rng.range(0.06, 0.14) * (side < 0 ? 0.6 : 1), rng.range(0.5, 0.9), 0.1);
+      z -= a * rng.range(0.95, 1.5) + (rng() < (side < 0 ? 0.25 : 0.5) ? rng.range(0.25, 0.7) * (side < 0 ? 1 : 1.6) : rng.range(0.0, 0.2));
+    }
   }
-  return h;
+  // Buckets of 1 m along the route.
+  const z1 = 4, n = 46, B = [];
+  for (let i = 0; i < n; i++) B.push([]);
+  for (const f of L) for (let i = Math.max(0, Math.floor(z1 - f.z - f.r)); i <= Math.min(n - 1, Math.floor(z1 - f.z + f.r)); i++) B[i].push(f);
+  return { B, z1, n };
+})();
+
+function formsAt(x, z) {
+  const i = Math.floor(FORMS.z1 - z);
+  if (i < 0 || i >= FORMS.n) return 0;
+  const B = FORMS.B[i];
+  let pos = 0, neg = 0;
+  for (let k = 0; k < B.length; k++) {
+    const f = B[k];
+    let dx = x - f.x, dz = z - f.z;
+    if (dx > f.r || dx < -f.r || dz > f.r || dz < -f.r) continue;
+    // Bent outline: no two forms share a shape.
+    dx += f.warp * noise2(x * 1.9 + f.seed, z * 1.9 - f.seed);
+    dz += f.warp * noise2(x * 1.9 - f.seed + 5.3, z * 1.9 + 2.1);
+    const p = (dx * f.sn - dz * f.cs) * f.ia;
+    const q = dx * f.cs + dz * f.sn;
+    const qq = q * (q < 0 ? f.ib : f.ic);
+    const t = 1 - p * p - qq * qq;
+    if (t <= 0) continue;
+    const v = f.h * sstep(0, f.top, t) * (1 + 0.22 * noise2(x * 2.6 + f.seed, z * 2.6));
+    if (v > 0) { const v2 = v * v; pos += v2 * v2; } else neg += v;
+  }
+  return Math.sqrt(Math.sqrt(pos)) + neg;
 }
 
-// Wind-sculpted lumps and cornice bulges flanking the track on the crest.
-function crestLumps(x, z, u) {
-  const au = Math.abs(u);
-  if (au > 2.0 || z > -3.4 || z < -40) return 0;
-  const A = sstep(0.34, 0.74, au) * sstep(1.95, 1.05, au) * (u < 0 ? 1.0 : 0.8) * sstep(-3.8, -6.4, z) * sstep(-34, -27, z);
-  if (A <= 0) return 0;
-  const n1 = Math.max(0, noise2(x * 1.25 + 11.3, z * 0.95 + 3.1));
-  const n2 = Math.max(0, noise2(x * 2.7 + 5.2, z * 2.3 - 7.4));
-  return A * (blobs(x, z, 0.92, 7) + 0.6 * blobs(x + 3.3, z - 1.7, 0.47, 23) + 0.2 * Math.pow(n1, 1.2) + 0.08 * n2);
+// Wind-cut fins on the banks of the crest: crisp crests a few decimetres
+// apart with scooped hollows between, running outward and forward from the
+// trodden line. About -0.3 .. 1.
+function creases(x, z, side) {
+  const a = 0.64 * side * x - 0.77 * z, b = 0.77 * x + 0.64 * side * z;
+  const wa = a + 0.35 * noise2(x * 0.7 + 3.1, z * 0.7 - 1.3), wb = b + 0.25 * noise2(x * 0.9 - 5.7, z * 0.9 + 2.2);
+  const r1 = 1 - 2.6 * Math.abs(noise2(wa * 0.75 + side * 9.1, wb * 2.1 + 4.4));
+  const r2 = 1 - 2.6 * Math.abs(noise2(wa * 0.5 + 1.7, wb * 1.1 - side * 6.3));
+  return (r1 > 0 ? 0.7 * r1 * r1 : 0) + (r2 > 0 ? 0.6 * r2 * r2 : 0) - 0.3;
+}
+
+// Half-width of the clear trodden line. It wanders, so the line never reads as a slot.
+const clearW = (z, side) => 0.17 + 0.07 * noise2(z * 0.83 + side * 11.7, 5.3) + 0.04 * noise2(z * 2.3 - side * 3.1, 8.9);
+
+// Everything the wind has built on top of the cross-section.
+function snowForms(x, z, ut) {
+  const au = Math.abs(ut);
+  if (au > 4.2 || z > 3.6 || z < -40) return 0;
+  const side = ut < 0 ? -1 : 1;
+  // On the crest the edges of the line swing in and out by a boot's width.
+  const w = clearW(z, side) + 0.09 * sstep(-7.3, -8.4, z) * noise2(z * 0.47 + side * 31.3, 1.9);
+  const open = sstep(w, w + 0.2 + 0.07 * noise2(z * 1.4, side * 4.2), au);
+  if (open <= 0) return 0;
+  const rest = 1 - 0.65 * sstep(-21.6, -23.2, z) * sstep(-29.0, -26.6, z);
+  let h = formsAt(x, z);
+  // On the crest the trodden line lies between broken banks of uneven height,
+  // which run out into the smooth right shoulder and stop at the left lip.
+  const wc = sstep(-5.5, -6.7, z) * sstep(-37, -31, z);
+  if (wc > 0) {
+    const lo = lipOut(z, side);
+    const outer = side < 0 ? sstep(1.45 + lo, 0.85 + 0.6 * lo, au) : sstep(1.75 + lo, 0.9 + 0.5 * lo, au);
+    if (outer > 0) {
+      // The left bank is nearly continuous. The right one comes and goes, so
+      // the low sun reaches the trodden line through the gaps.
+      // Past the first few metres the left one too rises and drops away again.
+      const g = side < 0 ? sstep(-7.3, -8.4, z) : 1;
+      const bank = Math.max(0.02 * (1 - g), (side < 0 ? 0.17 - 0.06 * g : 0.035) + (side < 0 ? 0.1 + 0.3 * g : 0.13) * noise2(z * 0.8 + side * 13.1, 2.2) + (0.05 + 0.05 * g) * noise2(z * 2.1, side * 7.7));
+      const patch = 0.45 + 0.55 * sstep(-0.3, 0.25, noise2(x * 0.5 + 17.3, z * 0.42 + side * 3.3));
+      h = (h + wc * outer * bank) * (1 + 0.25 * creases(x, z, side)) + 0.1 * wc * outer * patch * creases(x, z, side);
+    }
+  }
+  // Broken slab along the left edge of the trench at the start.
+  const ws = sstep(-2.6, -1.6, z) * sstep(2.6, 1.4, z);
+  if (ws > 0 && side < 0 && au < 1.7) h += ws * sstep(1.7, 1.0, au) * (0.05 * plates(x, z, 0.52, 3) + 0.02 * plates(x - 2.2, z + 9.4, 0.23, 5));
+  return open * rest * h;
 }
 
 // ------------------------------------------------------------------ rock
@@ -209,20 +336,13 @@ function terrace(y, x, z) {
 }
 
 // Wind-worked surface relief, faded out away from the route corridor so the
-// coarser terrain levels never have to represent it.
+// coarser terrain levels never have to represent it: broad undulation and low
+// sastrugi drawn out along the wind.
 function snowRelief(x, z) {
   const fade = sstep(19.0, 13.0, Math.abs(x)) * sstep(NEAR.z0 + 1.5, NEAR.z0 + 8, z) * sstep(NEAR.z1 - 1.5, NEAR.z1 - 8, z);
   if (fade <= 0) return 0;
   const wx = 0.8 * x - 0.6 * z, wz = 0.6 * x + 0.8 * z;
-  let h = 0.022 * noise2(wx * 0.55, wz * 1.7) + 0.008 * noise2(wx * 1.6, wz * 5.0 + 3.3) + 0.035 * noise2(x * 0.35 + 1.0, z * 0.35);
-  // Broken wind slab near the route; the trodden line itself is packed flat.
-  const near = sstep(9.0, 5.0, Math.abs(x));
-  if (near > 0) {
-    const ut = Math.abs(x - trackX(z));
-    const open = 0.25 + 0.75 * sstep(0.2, 0.5, ut);
-    h += near * open * (0.046 * plates(x, z, 0.47, 3) + 0.10 * sstep(0.4, 0.95, ut) * plates(x + 7.7, z - 3.1, 1.15, 11) + 0.018 * plates(x - 2.2, z + 9.4, 0.19, 5));
-  }
-  return fade * h;
+  return fade * (0.022 * noise2(wx * 0.55, wz * 1.7) + 0.008 * noise2(wx * 1.6, wz * 5.0 + 3.3) + 0.035 * noise2(x * 0.35 + 1.0, z * 0.35));
 }
 
 let _rock = 0;
@@ -246,7 +366,7 @@ export function localHeight(x, z) {
     h = hr;
     _rock = Math.max(rb, ro);
   }
-  if (_rock < 1) h += (1 - _rock) * (snowRelief(x, z) + crestLumps(x, z, u));
+  if (_rock < 1) h += (1 - _rock) * (snowRelief(x, z) + snowForms(x, z, x - trackX(z)));
   return h;
 }
 

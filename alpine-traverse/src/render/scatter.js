@@ -1,23 +1,25 @@
-// Loose snow fragments along the track, as one instanced mesh.
+// Loose snow lumps along the track, as one instanced mesh. The lumps that
+// matter for the look of the track are modelled in the snow imprint field;
+// these are the few that lie free on top of it.
 import * as THREE from 'three';
-import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { makePropMaterials } from './climber.js';
 
 export class Scatter {
   constructor(gfx, world) {
-    const base = mergeVertices(new THREE.IcosahedronGeometry(1, 1), 1e-4);
+    // A broken chunk: a coarse ball knocked out of round corner by corner, flat
+    // underneath, with flat faces (the corners that meet keep meeting).
+    const base = new THREE.IcosahedronGeometry(1, 1);
     const pos = base.attributes.position;
-    // Knock the sphere into an angular clod.
-    const h = (x, y, z) => { const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453; return s - Math.floor(s); };
+    const fr = (v) => v - Math.floor(v);
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      const k = 0.74 + 0.42 * h(Math.round(x * 2.2), Math.round(y * 2.2), Math.round(z * 2.2));
-      pos.setXYZ(i, x * k, y * k * 0.7, z * k);
+      const k = 0.62 + 0.62 * fr(Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453);
+      pos.setXYZ(i, x * k, Math.max(y * k * 0.8, -0.3), z * k);
     }
     base.computeVertexNormals();
     const n = pos.count;
     const col = new Float32Array(n * 3), pbr = new Float32Array(n * 2);
-    for (let i = 0; i < n; i++) { col[i * 3] = 0.84; col[i * 3 + 1] = 0.86; col[i * 3 + 2] = 0.9; pbr[i * 2] = 0.95; }
+    for (let i = 0; i < n; i++) { col[i * 3] = 0.86; col[i * 3 + 1] = 0.88; col[i * 3 + 2] = 0.92; pbr[i * 2] = 0.95; }
     base.setAttribute('color', new THREE.BufferAttribute(col, 3));
     base.setAttribute('pbr', new THREE.BufferAttribute(pbr, 2));
     const D = world.imprints.debris;
@@ -28,11 +30,12 @@ export class Scatter {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
     for (let i = 0; i < D.length; i++) {
       const d = D[i], r = d.seed;
-      e.set(r * 6.3, r * 41.7, r * 17.3);
+      // Turned any way round, tipped a little: they lie on their flat side.
+      e.set(((r * 41.7) % 1 - 0.5) * 0.7, r * 6.2832 * 5, ((r * 17.3) % 1 - 0.5) * 0.7);
       q.setFromEuler(e);
-      s.set(d.s * (0.8 + 0.5 * ((r * 7) % 1)), d.s * (0.6 + 0.4 * ((r * 13) % 1)), d.s * (0.8 + 0.5 * ((r * 29) % 1)));
-      s.multiplyScalar(0.8);
-      p.set(d.x, world.imprints.surface(d.x, d.z) + d.s * 0.06, d.z);
+      // Slabs and splinters more than balls.
+      s.set(d.s * (0.7 + 0.9 * ((r * 7) % 1)), d.s * (0.35 + 0.5 * ((r * 13) % 1)), d.s * (0.7 + 0.9 * ((r * 29) % 1)));
+      p.set(d.x, world.imprints.surface(d.x, d.z) + s.y * 0.22, d.z);
       mesh.setMatrixAt(i, m.compose(p, q, s));
     }
     mesh.instanceMatrix.needsUpdate = true;
