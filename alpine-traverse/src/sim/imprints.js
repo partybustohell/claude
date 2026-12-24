@@ -29,7 +29,7 @@ const STAIR = 0.04, EDGE_LIFT = 0.5;
 // The groove up the bank: its depth under the snow beside it before the stairs are cut, and
 // how much further it reaches left of the line than right (the bank falls away to the left,
 // and that is the side boots slide to).
-const BAND_DEPTH = 0.115, BAND_LEFT = 0.125;
+const BAND_DEPTH = 0.06, BAND_LEFT = 0.125;
 
 // Crampon point positions under the boot: [across, along] in metres, toe at +along. Five down
 // each rail, where the tips come out beyond the sole edge, and the two front points.

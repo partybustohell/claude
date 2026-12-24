@@ -14,7 +14,9 @@ export const BODY = {
 };
 const REACH = BODY.upperArm + BODY.foreArm + BODY.grip;
 const AXE_TILT_MAX = 35 * DEG;
-const FRAME_UNDER = 0.004;   // m the crampon frame lies below the sole: that is what presses the print
+const FRAME_UNDER = 0.004;
+// Weight of fully packed snow, against a metre of hollow, in finding the trodden line to follow.
+const PACKED_PULL = 0.6;   // m the crampon frame lies below the sole: that is what presses the print
 const ARM_BACK = 0.2;   // m the free hand goes back when fully stooped
 const PICK_YAW = 42;   // the pick's heading left of the way the trunk faces, degrees
 const NECK_COMFORT = 70 * DEG;
@@ -471,7 +473,10 @@ export class Player {
         const mx = (U.x + tx) * 0.5, mz = tz;
         let sw = 0, su = 0;
         for (let u = -0.45; u <= 0.451; u += 0.05) {
-          const d = -I.offset(mx + R[0] * u, tz + R[1] * u) - 0.04;
+          const qx = mx + R[0] * u, qz = tz + R[1] * u;
+          // (The groove up the bank is wide and shallow: there it is the hard-packed band that
+          // is followed, however little of a hollow it makes.)
+          const d = Math.max(0, -I.offset(qx, qz) - 0.04) + PACKED_PULL * Math.max(0, I.mask(qx, qz) - 0.8);
           if (d > 0) { sw += d; su += d * u; }
         }
         if (sw > 0.25) {
