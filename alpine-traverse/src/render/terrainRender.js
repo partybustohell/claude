@@ -206,6 +206,56 @@ vec3 nrNor(sampler2D t, vec2 ux, vec2 uy, vec2 uz, vec3 bw) {
 }
 // A crack of half-width w seen at pixel size px; fades when thinner than a pixel.
 float nrLine(float d, float w, float px) { return (1. - smoothstep(w, w + px, abs(d))) * clamp(3. * w / px, 0., 1.); }
+// The beds of the buttress are cut into blocks by two sets of upright joints.
+// The joints are planes in the rock, so a block turns a corner of the wall in
+// one piece and no face of the wall runs along the pattern. For the block of
+// bed k at p (tf: the direction of the face in plan): x = how far it stands
+// out from the wall (+) or back behind it (-), metres; y = a number of its
+// own; z = metres along the face to its nearest joint; w = that joint's number.
+const vec2 NR_JA = vec2(-.9397, .3420), NR_JB = vec2(.4226, .9063);
+vec4 nrBlock(float k, vec2 p, vec2 tf) {
+  float h = hash12(vec2(k, 9.1));
+  vec2 L = vec2(.24 + .46 * h, .28 + .5 * fract(h * 7.3));
+  vec2 g = vec2(dot(p, NR_JA), dot(p, NR_JB)) / L + 40. * vec2(h, fract(h * 3.7));
+  vec2 ph = 2.4 * g + 1.7 * k;
+  vec2 gw = g + .3 * sin(ph);
+  vec2 n = floor(gw), f = gw - n;
+  vec2 dj = min(f, 1. - f) * L / (1. + .72 * cos(ph)) / max(abs(vec2(dot(tf, NR_JA), dot(tf, NR_JB))), .22);
+  float r = hash12(n + vec2(k * 13.7, k * 5.1)), r2 = fract(r * 61.7);
+  vec2 jn = n + step(.5, f);
+  float hj = dj.x < dj.y ? hash12(vec2(jn.x, n.y + k * 3.3)) : hash12(vec2(jn.y + 7.7, n.x + k * 3.3));
+  return vec4(r < .26 ? 0. : r < .68 ? .008 + .046 * r2 : -.008 - .038 * r2, r2, min(dj.x, dj.y), hj);
+}
+// Light at a fracture between two beds. d: metres above the fracture; dl: how
+// far the bed above stands out beyond the bed below (negative: it stands back
+// and the bed below carries a ledge); g: height of the slot weathered out
+// under the upper bed; tv: tangent of the angle at which the eye looks down on
+// it; sl: length of the sun's shadow under a lip per metre of lip, 0 where
+// the sun does not reach. x = shadow, y = lit edge, z = top of a ledge.
+vec3 nrSeam(float d, float dl, float g, float tv, float sl, float px) {
+  float a = abs(dl), on = smoothstep(.003, .009, a), aa = .6 * px, tu = max(tv, 0.);
+  // Where the lower edge of the upper bed is seen: an overhanging lip hides
+  // the top of what lies under it from an eye above, a ledge shows its top.
+  float ed = d + dl * tu, under = 1. - smoothstep(-aa, aa, ed);
+  // The slot: dark, sharp along the lip, the bed below rounding into it.
+  float slot = under * (1. - smoothstep(.25 * g, 1.15 * g + aa, -ed)) * clamp(1.5 * g / px, 0., 1.) * smoothstep(.0, .006, g);
+  float over = smoothstep(-.004, .004, dl), w = clamp(.3 * a, .003, .007);
+  // The lip's lower edge is worn pale and takes the light off the snow.
+  float lip = (1. - under) * (1. - smoothstep(0., w, ed)) * clamp(2. * w / px, 0., 1.) * over * max(on, smoothstep(.002, .007, g));
+  if (dl > 0.) {
+    // Under an overhanging bed the face is in its shadow, deepest right
+    // under the lip and gone within a few times the lip's depth.
+    float s = max(-d, 0.), sky = a / (a + 1.3 * s);
+    float sh = max(max(.9 * sky * sky, 1. - smoothstep(.3 * a, .6 * a, s)), sl > 0. ? 1. - smoothstep(sl * a - aa, sl * a + aa, s) : 0.);
+    return vec3(max(slot, under * sh * on), lip, 0.);
+  }
+  // The bed below stands out: its top shows as a band, the bed above stands
+  // in the corner behind it, and its own upper edge is worn.
+  float up = smoothstep(-aa, aa, d);
+  return vec3(max(slot, (1. - under) * .5 * exp(-max(ed, 0.) / (.5 * a + .004)) * on),
+              max(lip, .6 * (1. - up) * (1. - smoothstep(0., .006, -d)) * clamp(.012 / px, 0., 1.) * on),
+              up * under * (1. - slot) * clamp(a * tu / px, 0., 1.) * on);
+}
 
 // Returns the rock albedo; Nr = shading normal, rk = how much of the pixel is
 // bare rock (the rest is snow or frost), crack = occlusion in cracks and under
@@ -218,20 +268,33 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
   float bare = smoothstep(.76, .80, rockAmt + (nb - .5) * .14 + .3 * smoothstep(.55, .25, N.y));
   Nr = N; rk = 0.; crack = 0.; amb = 1.;
   if (bare <= 0.) {
-    // Chips of rock fallen from the wall lie on the snow at its foot: the
-    // rock value marks that strip with a few hundredths.
+    // Chips of rock fallen from the wall lie at its foot, where the rock value
+    // marks a strip of the snow with a few hundredths: a few pieces the size
+    // of a fist and smaller, grey-brown, each sunk in its own pit, so that
+    // snow hides one side of it and the pit's rim shades the snow around it.
     float dens = smoothstep(.012, .04, rockAmt) * (1. - smoothstep(.07, .12, rockAmt)) * smoothstep(.5, .78, N.y);
     if (dens <= 0. || wp.z < -12.) return vec3(0.);
-    // Two sizes: a scatter of crumbs and fewer pieces the size of a fist.
+    vec3 col = vec3(0.);
     for (int i = 0; i < 2; i++) {
-      float sc = i == 0 ? 21. : 9.;
+      float sc = i == 0 ? 17. : 8.;
       vec2 g = wp.xz * sc + float(i) * 17.3, c = floor(g), f = fract(g);
       float h1 = hash12(c + 3.3), h2 = hash12(c + 37.1), h3 = hash12(c + 71.7);
-      float r = .12 + .2 * h1, w = px * sc;
-      vec2 q = (f - (.34 + .32 * vec2(h2, h3))) * vec2(1., .7 + .6 * h3);
-      rk = max(rk, step(1. - (i == 0 ? .5 : .28) * dens, hash12(c + 11.9)) * (1. - smoothstep(r - w, r + w, length(q))) * clamp(2. * r / w, 0., 1.));
+      if (hash12(c + 11.9) < 1. - (i == 0 ? .5 : .3) * dens) continue;
+      float r = .13 + .17 * h1, w = px * sc;
+      // An angular outline: a disc cut by two chords.
+      float an = 6.283 * h3;
+      vec2 q = (f - (.36 + .28 * vec2(h2, h3))) * vec2(1., .75 + .5 * h3), e1 = vec2(cos(an), sin(an)), e2 = vec2(cos(an + 2.2), sin(an + 2.2));
+      float dq = max(length(q) - r, max(dot(q, e1) - r * (.45 + .4 * h2), dot(q, e2) - r * (.5 + .4 * h1)));
+      // Snow lies over one side, more or less of it.
+      float sunk = smoothstep(-.3 * r, .5 * r, q.y + (h1 - .3) * r + .25 * r * (nb - .5));
+      float body = (1. - smoothstep(-w, w, dq)) * clamp(2. * r / w, 0., 1.);
+      float a = body * (1. - .85 * sunk);
+      float pit = .22 * (1. - smoothstep(0., .6 * r, dq)) * (1. - body) * clamp(r / w, 0., 1.);
+      vec3 tint = vec3(.125, .105, .09) * (.7 + .6 * h2) * (.8 + .4 * vnoise(g * 9.));
+      if (a + pit > rk) { rk = a + pit; col = mix(vec3(.30, .34, .40), tint, a / (a + pit + 1e-4)); }
     }
-    return vec3(.06, .052, .046);
+    amb = 1.3;
+    return col;
   }
   const vec3 LW = vec3(.3, .5, .2);
   vec3 bw = abs(N); bw *= bw; bw *= bw; bw /= bw.x + bw.y + bw.z;
@@ -252,19 +315,49 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     float k = bd.x, yb = bd.w;
     float wx = bw.x / (bw.x + bw.z + 1e-4); // 1 on the faces toward and away from the track
     float hc = mix(wp.x, wp.z, wx);        // coordinate along the face
-    float hs = wp.x * .8 + wp.z;           // the same, unbroken round a corner
-    // A fracture gapes in places and is healed in others.
-    float o0 = BED_OPEN[i0] * smoothstep(.22, .55, vnoise(vec2(hs * 1.3 + k * 5.3, k * 1.7))),
-          o1 = BED_OPEN[i1] * smoothstep(.22, .55, vnoise(vec2(hs * 1.3 + (k + 1.) * 5.3, (k + 1.) * 1.7)));
-    const float WL = .004;
-    crack = max(nrLine(bd.y, WL * (1. + 2. * o0), px) * o0, nrLine(bd.z, WL * (1. + 2. * o1), px) * o1) * wall;
-    // The bed above overhangs: dark under its lip, which is as deep as the
-    // fracture is open; the shoulder of the bed below catches the sky.
-    // The lip is a finger to a hand deep and comes and goes along the face.
-    float lipW = .012 + .06 * o0 * vnoise(vec2(hs * 2.3 + k * 3.1, 4.4));
-    float lipOn = smoothstep(.3, .62, vnoise(vec2(hs * 1.9 + k * 9.1, 7.7 + k)));
-    float bb = (1. - smoothstep(0., lipW, bd.y)) * o0 * wall * lipOn, bt = (1. - smoothstep(0., .03, bd.z)) * o1 * wall * lipOn;
-    vec3 bev = vec3(0., bt * bt * .3 - bb * bb * 1.3, 0.);
+    // ---- fractures
+    // A fracture shows by what the beds on either side of it do: each bed is
+    // a course of blocks, and where the block above stands out beyond the one
+    // below the face under its lip is in shadow, where it stands back the
+    // block below carries a ledge. Block by block the fracture is a shadowed
+    // recess, a ledge, or tight; its depth changes within a hand's length, it
+    // steps where a block's bed lies higher or lower, and it heals for
+    // stretches. Nothing here is a line of its own width or darkness.
+    vec3 Vr = normalize(cameraPosition - wp);
+    vec2 nh = normalize(N.xz + 1e-5), tf = vec2(-nh.y, nh.x);
+    float tv = clamp(Vr.y / max(length(Vr.xz), .2), -1., 2.5);
+    float sl = dot(N, uSunDir) > .02 ? uSunDir.y / max(dot(nh, uSunDir.xz), .12) : 0.;
+    float fSeam = smoothstep(.05, .012, px);
+    // (The joints wander by a finger or two.)
+    vec2 pj = wp.xz + .05 * (vec2(vnoise3(wp * 5.3), vnoise3(wp * 5.3 + 7.)) - .5);
+    vec4 B0 = nrBlock(k, pj, tf), Bu = nrBlock(k + 1., pj, tf), Bl = nrBlock(k - 1., pj, tf);
+    vec3 pm = wp * vec3(9., 3.5, 9.), ph = wp * vec3(1.7, .6, 1.7);
+    float m0 = vnoise3(pm + k * 7.3), m1 = vnoise3(pm + (k + 1.) * 7.3);
+    float g0 = vnoise3(pm * .55 + k * 5.1), g1 = vnoise3(pm * .55 + (k + 1.) * 5.1);
+    float h0 = smoothstep(.24, .5, vnoise3(ph + k * 3.1)), h1 = smoothstep(.24, .5, vnoise3(ph + (k + 1.) * 3.1));
+    float o0 = BED_OPEN[i0], o1 = BED_OPEN[i1];
+    float dl0 = (B0.x - Bl.x) * (.3 + 1.4 * m0) * h0 * (.45 + .55 * o0), dl1 = (Bu.x - B0.x) * (.3 + 1.4 * m1) * h1 * (.45 + .55 * o1);
+    // Metres above the fracture below and above the one above: each lies a
+    // little higher or lower under every block that rests on it.
+    float d0 = bd.y - (B0.y - .5) * .026, d1 = -bd.z - (Bu.y - .5) * .026;
+    vec3 sm0 = nrSeam(d0, dl0, .05 * g0 * g0 * g0 * h0 * o0 * smoothstep(.25, .55, m0 + .4 * B0.y), tv, sl, px),
+         sm1 = nrSeam(d1, dl1, .05 * g1 * g1 * g1 * h1 * o1 * smoothstep(.25, .55, m1 + .4 * Bu.y), tv, sl, px);
+    float seamSh = max(sm0.x, sm1.x) * wall * fSeam, seamLit = max(sm0.y, sm1.y) * wall * fSeam, seamTop = max(sm0.z, sm1.z) * wall * fSeam;
+    // Joints between the blocks of a bed: hairlines, most of them healed,
+    // each showing over a part of the bed's height only.
+    float T = bd.y + bd.z, vj = bd.y / max(T, .01);
+    float jOn = step(.5, B0.w) * smoothstep(0., .08, .12 + .3 * fract(B0.w * 5.1) - abs(vj - .15 - .7 * fract(B0.w * 7.7))) * smoothstep(.03, .08, T);
+    float joint = nrLine(B0.z, .0008 + .002 * fract(B0.w * 3.3), px) * jOn;
+    // Smaller cracks inside the thick beds, along the bedding: short, each
+    // with its own gaps, a faint shadow under the upper side.
+    float cw = yb * 6.1 + 1.1 * vnoise3(wp * vec3(1.1, .4, 1.1) + 3.3) + .37 * k, ci = floor(cw), cf = (cw - ci - .5) / 6.1;
+    float cOn = smoothstep(.58, .72, vnoise3(wp * vec3(1.9, .3, 1.9) + ci * 7.7)) * smoothstep(.03, .07, min(bd.y, bd.z));
+    float minor = nrLine(cf, .0008 + .0018 * m0, px) * cOn;
+    float under = (1. - smoothstep(0., .01, -cf)) * step(cf, 0.) * cOn * .3;
+    crack = max(max(.5 * joint, .6 * minor), under) * wall * fSeam;
+    crack = max(crack, seamSh);
+    // The block's own face, a little out of true with its neighbours.
+    vec3 bev = (vec3(tf.x, 0., tf.y) * (B0.y - .5) * .30 + vec3(0., fract(B0.y * 5.3) - .5, 0.) * .22) * wall;
 
     const float S1 = 1. / 2.3, S2 = 1. / .61;
     vec2 ux = vec2(wp.z, -yb), uz = vec2(wp.x, -yb), uy = vec2(wp.x, -wp.z);
@@ -274,24 +367,32 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     vec3 cD = nrTex(uRock2D, ax, ay, az, bw), fD = nrTex(uRock2D, fx, fy, fz, bw);
     float lum1 = dot(cD, LW) / .0695, lum2 = dot(fD, LW) / .0695;
     dN = nrNor(uRock2N, ax, ay, az, bw) * 1.5 * fMid + nrNor(uRock2N, fx, fy, fz, bw) * .9 * fNear + bev * fMid;
+    // The top of a ledge faces the sky.
+    dN = mix(dN, vec3(0., 1., 0.) - N, .85 * seamTop);
     // Tone: mottled at every size, faintly banded along the bedding.
     float mot = vnoise3(wp * 2.7) * .45 + vnoise3(wp * 8.3 + 3.) * .33 + vnoise3(wp * 29.) * .22;
     float fol = vnoise(vec2(hc * .9 + 3., yb * 19. + 2.5 * vnoise(vec2(hc * 1.7, yb * 2.3))));
     float grain = mix(.5, vnoise3(wp * 170.), fFine);
     float tone = (.74 + .46 * hash12(vec2(k, 3.7))) * mix(1., lum1, .5) * mix(1., lum2, .4) * (.58 + .84 * mot) * (.9 + .2 * fol) * (.84 + .32 * grain);
-    tone *= (1. - .7 * bb) * (1. + .12 * bt) * mix(1., .82 + .34 * bd.y / (bd.y + bd.z), wall);
+    // Block by block a little lighter or darker; pale at worn edges.
+    tone *= (.9 + .2 * fract(B0.y * 9.7)) * (1. + .32 * seamLit) * mix(1., .82 + .34 * bd.y / (bd.y + bd.z), wall);
+    // The grain of the rock: mottled by the inch, with dark flecks the size
+    // of a fingernail, a little longer than high, and pale ones half that.
+    float spm = vnoise3(wp * vec3(12., 19., 12.) + 4.), sp0 = vnoise3(wp * vec3(31., 47., 31.) + 9.), sp1 = vnoise3(wp * vec3(93., 149., 93.) + 2. * vnoise3(wp * 23.)), sp2 = vnoise3(wp * vec3(171., 239., 171.) + 5.);
+    tone *= 1. + smoothstep(.05, .016, px) * .5 * (spm - .5) + smoothstep(.02, .007, px) * .66 * (sp0 - .5)
+               + smoothstep(.0095, .0035, px) * (-.40 * smoothstep(.48, .74, sp1) + .24 * smoothstep(.56, .8, sp2) * smoothstep(.006, .0025, px));
     // Dark weathering stains in patches.
     tone *= mix(.5, 1.24, smoothstep(.28, .62, vnoise3(wp * vec3(1.3, 1.9, 1.3) + 7.) * .7 + vnoise3(wp * 4.1 + 2.) * .3));
     // A level top at the foot of the bed above lies under it, out of the light.
-    float ledge = (1. - wall) * (1. - smoothstep(.0, .05, min(bd.y, bd.z))) * BED_OPEN[i1];
+    float ledge = (1. - wall) * (1. - smoothstep(.0, .02 + .05 * m1, min(bd.y, bd.z))) * o1 * h1;
     tone *= 1. - .5 * ledge;
-    crack = max(crack, max(.9 * bb * bb, .6 * ledge));
-    alb = vec3(.30, .206, .145) * clamp(tone, .08, 1.5);
+    crack = max(crack, .6 * ledge);
+    alb = vec3(.315, .218, .155) * clamp(tone, .08, 1.6);
     // Pale streaks down the faces, a few pale veins across them, lichen.
-    float streak = smoothstep(.56, .86, vnoise(vec2(hc * 9., yb * .5 + 3.))) * smoothstep(.4, .7, vnoise(vec2(hc * .9 + 7., yb * .3))) * wall;
+    float streak = smoothstep(.6, .86, vnoise(vec2(hc * 17., yb * .5 + 3.))) * smoothstep(.4, .7, vnoise(vec2(hc * .9 + 7., yb * .3))) * wall;
     float vn = vnoise(vec2(hc * .8 + yb * .45, yb * 1.3 - hc * .35) + 3.3);
     float vein = (1. - smoothstep(.0, .013, abs(vn - .5))) * smoothstep(.45, .7, vnoise(vec2(hc * .6 + 11., yb * .6))) * fMid;
-    alb = mix(alb, vec3(.36, .35, .33) * clamp(tone, .7, 1.3), max(.7 * streak, .6 * vein));
+    alb = mix(alb, vec3(.38, .34, .30) * clamp(tone, .6, 1.3), max(.55 * streak, .6 * vein));
     float lichen = smoothstep(.66, .8, vnoise3(wp * 6.3 + 9.)) * smoothstep(.4, .65, vnoise3(wp * 1.1 + 5.));
     alb = mix(alb, vec3(.30, .31, .26) * clamp(tone, .7, 1.3), .4 * lichen);
     alb *= mix(vec3(1.), vec3(1.16, .95, .8), .5 * smoothstep(.5, .75, vnoise3(wp * .8 + 4.)));
@@ -301,23 +402,32 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     // Rime on what faces the sky, hoar clinging to the roughness of the faces.
     float ft = smoothstep(.6, .9, N.y) * smoothstep(.42, .66, vnoise(wp.xz * 4.3) * .7 + vnoise(wp.xz * 17.) * .3 + .08);
     float fd = smoothstep(.66, .9, vnoise3(wp * vec3(5., 13., 5.) + 11.)) * smoothstep(.5, .75, vnoise3(wp * .9 + 2.)) * smoothstep(.1, .45, N.y) * .45;
-    frost = max(ft, fd);
+    // Snow holds on the wider ledges, in lenses.
+    float fs = seamTop * smoothstep(.45, .6, vnoise3(wp * vec3(2.6, 1.1, 2.6) + 5.)) * smoothstep(.012, .028, max(-dl0, -dl1));
+    frost = max(max(ft, fd), fs);
     // More light comes from the sunlit snow ahead and to the left than from
     // the shaded bank, which shows the relief of a face that the sun misses.
     amb = 1.2 * (1. + .3 * dot(normalize(N + dN).xz, vec2(-.6, -.8)));
   } else {
-    // Outcrop: dark massive rock, broken along the seams of the scan.
+    // Outcrop: black broken rock in upright slabs, ribbed down its faces;
+    // brown where the sun reaches it.
     const float S1 = 1. / 1.7, S2 = 1. / .55;
     vec2 ux = vec2(wp.z, -wp.y), uz = vec2(wp.x, -wp.y), uy = vec2(wp.x, -wp.z);
     vec3 cD = nrTex(uRock2D, ux * S1, uy * S1, uz * S1, bw), fD = nrTex(uRock2D, ux * S2 + .37, uy * S2 + .37, uz * S2 + .37, bw);
     float lum1 = dot(cD, LW) / .0695, lum2 = dot(fD, LW) / .0695;
     dN = nrNor(uRock2N, ux * S1, uy * S1, uz * S1, bw) * 1.6 * fMid + nrNor(uRock2N, ux * S2 + .37, uy * S2 + .37, uz * S2 + .37, bw) * .8 * fNear;
-    alb = vec3(.07, .056, .045) * clamp(mix(1., lum1, .8) * mix(1., lum2, .5), .3, 2.2);
-    crack = smoothstep(.75, .35, lum1) * .6;
-    // Snow packed onto anything that faces the sky and into the seams.
-    frost = max(smoothstep(.6, .9, N.y) * smoothstep(.4, .65, vnoise(wp.xz * 5.) * .7 + vnoise(wp.xz * 17.) * .3 + .1),
-                smoothstep(.68, .86, vnoise3(wp * vec3(3., 6., 3.))) * smoothstep(.25, .6, N.y));
-    amb = 2.4;
+    // Ribs: the slabs part along upright joints.
+    float hr = dot(wp.xz, vec2(.64, .77)) * 9. + 1.3 * vnoise3(wp * vec3(2.1, .5, 2.1));
+    float rib = vnoise(vec2(hr, wp.y * .7 + 3.)), rib2 = vnoise(vec2(hr * 2.7 + 5., wp.y * 1.1));
+    float tone = clamp(mix(1., lum1, .8) * mix(1., lum2, .5), .3, 2.2) * (.62 + .5 * rib + .3 * rib2) * wall + (1. - wall) * clamp(mix(1., lum1, .8), .4, 1.8);
+    float sunny = smoothstep(-.05, .3, dot(N, uSunDir));
+    alb = mix(vec3(.050, .046, .047), vec3(.118, .084, .058), sunny) * tone;
+    crack = max(smoothstep(.75, .35, lum1) * .6, .5 * smoothstep(.36, .2, rib) * wall);
+    dN += vec3(.64, 0., .77) * (rib - .5) * .5 * wall * fMid;
+    // Snow dusted on what faces the sky, and a little in the seams.
+    frost = max(smoothstep(.74, .94, N.y) * smoothstep(.45, .7, vnoise(wp.xz * 8.) * .7 + vnoise(wp.xz * 21.) * .3 + .1),
+                .7 * smoothstep(.72, .88, vnoise3(wp * vec3(3., 6., 3.))) * smoothstep(.3, .65, N.y));
+    amb = 1.7;
   }
   Nr = normalize(N + dN);
   rk = bare * (1. - frost);
