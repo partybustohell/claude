@@ -127,6 +127,60 @@ void main() {
 }
 `;
 
+// Sunlit ground, seen from above: one texel per cell of the near height
+// lattice, 1 where the snow surface is in the sun. Its mips are what the snow
+// shading reads to learn how much sunlit snow lies around a point in shadow
+// (within a hand's width at mip 1 or 2, within a stride at mip 4), in one
+// lookup each. Four points of the surface are tested per texel, each with one
+// filtered comparison in the near shadow map.
+const LIT = { size: 512, cell: 0.04, snap: 1.28 }; // snap: whole texels of mip 5, so mips 0..5 do not change as the map moves
+const LIT_FRAG = /* glsl */ `
+precision highp float;
+uniform highp sampler2D uHeight;
+uniform highp sampler2D uImprint;
+uniform vec4 uNearRect;   // x0, z0, cell, -
+uniform vec2 uNearSize;
+uniform vec4 uImpRect;    // x0, z0, 1/width, 1/depth
+uniform highp sampler2DShadow uShNear;
+uniform mat4 uShNearM;
+uniform vec2 uShBias;
+uniform vec3 uShOfs;
+uniform vec3 uSunDir;
+uniform vec4 uShLitR;     // x0, z0, 1/extent, cell
+void main() {
+  // The texel is one cell of the height lattice (the map is laid on its lines).
+  vec2 w0 = uShLitR.xy + floor(gl_FragCoord.xy) * uShLitR.w;
+  vec2 g = (w0 - uNearRect.xy) / uNearRect.z + .5;
+  float lit = 0.;
+  if (all(greaterThan(g, vec2(1.))) && all(lessThan(g, uNearSize - 2.))) {
+    ivec2 ii = ivec2(g);
+    float a = texelFetch(uHeight, ii, 0).r, b = texelFetch(uHeight, ii + ivec2(1, 0), 0).r;
+    float c = texelFetch(uHeight, ii + ivec2(0, 1), 0).r, d = texelFetch(uHeight, ii + ivec2(1, 1), 0).r;
+    vec3 P[4];
+    for (int k = 0; k < 4; k++) {
+      vec2 f = vec2(k & 1, k >> 1) * .5 + .25;
+      vec2 w = w0 + f * uShLitR.w;
+      float h = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      vec2 uv = (w - uImpRect.xy) * uImpRect.zw;
+      if (all(greaterThan(uv, vec2(.002))) && all(lessThan(uv, vec2(.998)))) h += textureLod(uImprint, uv, 1.).r;
+      P[k] = vec3(w.x, h, w.y);
+    }
+    float e = uShLitR.w;
+    vec3 n = normalize(vec3(-(P[1].y + P[3].y - P[0].y - P[2].y) / e, 1., -(P[2].y + P[3].y - P[0].y - P[1].y) / e));
+    // A face turned from the sun is dark whatever the map says about it.
+    float facing = smoothstep(-.10, .05, dot(n, uSunDir));
+    if (facing > 0.) {
+      for (int k = 0; k < 4; k++) {
+        vec3 q = (uShNearM * vec4(P[k] + n * (.004 + uShOfs.y), 1.)).xyz;
+        if (max(abs(q.x), abs(q.y)) < .98 && abs(q.z) < 1.) lit += texture(uShNear, vec3(q.xy * .5 + .5, q.z * .5 + .5 - uShBias.x));
+      }
+      lit *= .25 * facing;
+    }
+  }
+  gl_FragColor = vec4(lit, 0., 0., 1.);
+}
+`;
+
 // ------------------------------------------------------------ post pass
 // The scene is drawn as exposed scene-linear light into a half-float target
 // and one composite pass develops it the way a small action camera would:
@@ -156,6 +210,7 @@ uniform sampler2D tGlow;  // blurred scene at 135 rows, with mips
 uniform vec4 uLens;       // x: tap spacing (px), y: lod of the taps, z: texture suppression, w: edge enhancement
 uniform vec4 uGlow;       // x: halation, y: wide glow, z: veiling flare, w: chroma softness
 uniform float uFade;
+uniform vec4 uDbg; // DEBUG
 
 // Sensor noise after in-camera noise reduction and compression: soft blotches
 // a few pixels across rather than per-pixel grain.
@@ -174,12 +229,17 @@ void main() {
   // survive, faint texture goes. An inner 3x3 and four wider, coarser taps.
   vec3 plain = c0 * 4., keep = c0 * 4.;
   float wk = 4.;
-#define TAP(ox, oy, g, L) { vec3 c = textureLod(tScene, uv + d * vec2(ox, oy), L).rgb; float q = sqrt(dot(c, LUMA)) - l0; q *= q * uLens.z; float w = g / (1. + q * q); plain += c * g; keep += c * w; wk += w; }
+  // (Likeness is judged against the brightness of the centre: the same
+  // relative ripple counts for more in shade than in sunlit snow, so relief
+  // in shadow is not smoothed away with the snow's glare.)
+  float lk = uLens.z * mix(1., (1.9 + .05) / (l0 * l0 + .05), uDbg.x); float gw = 2. * uDbg.z; // DEBUG
+#define TAP(ox, oy, g, L) { vec3 c = textureLod(tScene, uv + d * vec2(ox, oy), L).rgb; float q = sqrt(dot(c, LUMA)) - l0; q *= q * lk; float w = g / (1. + q * q); plain += c * g; keep += c * w; wk += w; }
   TAP(-1., 0., 2., lod) TAP(1., 0., 2., lod) TAP(0., -1., 2., lod) TAP(0., 1., 2., lod)
   TAP(-1., -1., 1., lod) TAP(1., -1., 1., lod) TAP(-1., 1., 1., lod) TAP(1., 1., 1., lod)
-  TAP(-3., 1., 2., lod + 1.4) TAP(3., -1., 2., lod + 1.4) TAP(1., 3., 2., lod + 1.4) TAP(-1., -3., 2., lod + 1.4)
-  plain *= 1. / 24.;
+  TAP(-3., 1., gw, lod + 1.4) TAP(3., -1., gw, lod + 1.4) TAP(1., 3., gw, lod + 1.4) TAP(-1., -3., gw, lod + 1.4)
+  plain *= 1. / (16. + 4. * gw);
   keep /= wk;
+  keep = mix(keep, plain, uDbg.y); // DEBUG
   // Light scattered in the lens: a tight halo around bright snow, a wide
   // faint one, and flare that lifts the blacks with the brightness of the view.
   vec3 scatter = textureLod(tGlow, uv, 0.).rgb * uGlow.x + textureLod(tGlow, uv, 2.5).rgb * uGlow.y;
@@ -197,7 +257,7 @@ void main() {
   float y = dot(col, LUMA);
   vec2 gp = gl_FragCoord.xy * (.8 / uLens.x);
   float n = blotch(gp, uCam.y);
-  vec3 nc = vec3(blotch(gp + 71.3, uCam.y + .37), 0., blotch(gp - 53.9, uCam.y + .71)) * .35;
+  vec3 nc = vec3(blotch(gp + 71.3, uCam.y + .37), 0., blotch(gp - 53.9, uCam.y + .71)) * uDbg.w;
   col += (n + nc - dot(nc, LUMA)) * uCam.z * mix(1., .3, smoothstep(.15, .75, y)) * uFade;
   gl_FragColor = vec4(col, 1.);
 }
@@ -248,6 +308,14 @@ class Shadows {
     shared.uShGeo = U(new THREE.Vector4(0.5 / SH.c0.hw, 0.5 / SH.c0.hh, 0.5 / SH.near.hw, 0.5 / SH.near.hh));
     shared.uShPen = U(new THREE.Vector4(depth, SH.sunRadius, SH.maxPenumbra, SH.maxPenumbra));
     shared.uShOfs = U(new THREE.Vector3(this._lift((2 * SH.c0.hw) / size), this._lift((2 * SH.near.hw) / size), 0));
+    // Sunlit-ground map (LIT_FRAG) and where it lies: x0, z0, 1 / extent, cell.
+    this.lit = new THREE.WebGLRenderTarget(LIT.size, LIT.size, {
+      depthBuffer: false, stencilBuffer: false, format: THREE.RedFormat, type: THREE.UnsignedByteType,
+      generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
+    });
+    shared.uShLit = U(this.lit.texture);
+    shared.uShLitR = U(new THREE.Vector4(0, 0, 1 / (LIT.size * LIT.cell), LIT.cell));
+    this.litScene = null; // built when the terrain's height textures are first seen (render)
     this.farDone = false;
     this.fitFar();
     this.fitNear(0, 0, 0);
@@ -295,6 +363,10 @@ class Shadows {
     this.shared.uShNearM.value.multiplyMatrices(n.projectionMatrix, n.matrixWorldInverse);
     this.shared.uShC0R.value.set(SH.near.hw / SH.c0.hw, SH.near.hh / SH.c0.hh, (n.left - c.left) / (2 * SH.c0.hw), (n.bottom - c.bottom) / (2 * SH.c0.hh));
     this.shared.uShInfo.value.x = 1 / this.size;
+    // The sunlit-ground map is centred on the same point, in whole coarse texels.
+    const half = 0.5 * LIT.size * LIT.cell;
+    this.shared.uShLitR.value.x = Math.round((x - half) / LIT.snap) * LIT.snap;
+    this.shared.uShLitR.value.y = Math.round((z - half) / LIT.snap) * LIT.snap;
   }
 
   // Render every caster of the scene with its depth material. Asking for the
@@ -319,6 +391,36 @@ class Shadows {
     renderer.setClearColor(prevCol, prevAlpha);
     for (const [o, m, vis] of swapped) { o.material = m; o.visible = vis; }
     scene.background = prevBg;
+    if (target === this.near) this._renderLit(renderer, swapped);
+  }
+
+  // The sunlit-ground map, once per frame, from the near shadow map just
+  // drawn. The height textures are the terrain's own: they are taken from the
+  // first terrain material met among the casters.
+  _renderLit(renderer, meshes) {
+    if (!this.litScene) {
+      let g = null;
+      for (const [, m] of meshes) { const u = m && m.uniforms; if (u && u.uHeight && u.uImprint && u.uNearRect && u.uImpRect) { g = u; break; } }
+      if (!g) return;
+      const S = this.shared;
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uHeight: g.uHeight, uImprint: g.uImprint, uNearRect: g.uNearRect, uNearSize: g.uNearSize, uImpRect: g.uImpRect,
+          uShNear: S.uShNear, uShNearM: S.uShNearM, uShBias: S.uShBias, uShOfs: S.uShOfs, uSunDir: S.uSunDir, uShLitR: S.uShLitR,
+        },
+        vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: LIT_FRAG, depthTest: false, depthWrite: false,
+      });
+      const tri = new THREE.BufferGeometry();
+      tri.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+      const mesh = new THREE.Mesh(tri, mat);
+      mesh.frustumCulled = false;
+      this.litScene = new THREE.Scene();
+      this.litScene.add(mesh);
+      this.litCam = new THREE.Camera();
+    }
+    renderer.setRenderTarget(this.lit);
+    renderer.render(this.litScene, this.litCam);
+    renderer.setRenderTarget(null);
   }
 
   // Depth materials come from the modules that own the meshes; here each one
@@ -434,7 +536,16 @@ export class Gfx {
       tScene: U(scene.texture), tGlow: U(this.rtGlow.texture),
       uLens: U(new THREE.Vector4(1, 0, 200, 0.30)),      // tap spacing (px), tap lod, texture suppression, edge enhancement
       uGlow: U(new THREE.Vector4(0.05, 0.025, 0.025, 0.5)), // halation, wide glow, veiling flare, chroma softness
+      uDbg: U(new THREE.Vector4(0, 0, 1, .35)), // DEBUG
     };
+    { // DEBUG
+      const q = new URLSearchParams(location.search), g = (k) => (q.get(k) || '').split(',').filter((x) => x !== '').map(Number);
+      const L = g('lens'), G = g('glow'), D = g('dbg');
+      this._dbgSp = L[0] || 1; if (L.length > 1) this.postU.uLens.value.z = L[1]; if (L.length > 2) this.postU.uLens.value.w = L[2];
+      if (G.length === 4) this.postU.uGlow.value.set(...G);
+      if (D.length === 4) this.postU.uDbg.value.set(...D);
+      if (q.get('grain')) this.shared.uCam.value.z = Number(q.get('grain')) / 255;
+    }
     this.blurU = { tSrc: U(null), uInvSize: U(new THREE.Vector2()), uStep: U(new THREE.Vector4()) };
     const mat = (fragmentShader, uniforms) => new THREE.ShaderMaterial({ uniforms, vertexShader: POST_VERT, fragmentShader, depthTest: false, depthWrite: false });
     this.matBlur = mat(BLUR_FRAG, this.blurU);
@@ -459,7 +570,7 @@ export class Gfx {
     // Softness and grain are tuned on a 540-row frame (the reference film's
     // size) and grow with the square root of the resolution: a larger frame
     // keeps the character without looking like an enlargement.
-    const spacing = Math.max(0.6, 0.8 * Math.sqrt(h / 540));
+    const spacing = Math.max(0.6, 0.8 * Math.sqrt(h / 540)) * (this._dbgSp || 1); // DEBUG
     this.postU.uLens.value.x = spacing;
     this.postU.uLens.value.y = Math.max(0, Math.log2(spacing));
   }

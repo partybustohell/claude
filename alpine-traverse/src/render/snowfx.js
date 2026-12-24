@@ -128,17 +128,18 @@ vec4 field(vec2 xz) {
   vec4 c = texelFetch(uHgt, i + ivec2(0, 1), 0), d = texelFetch(uHgt, i + ivec2(1, 1), 0);
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
-// The stream snakes: slow bends that travel downwind, shared by everything in a streamer.
+// The stream snakes: slow bends that travel downwind, shared by everything in
+// a streamer, and a quicker waver of each strand's own, so that no two lie parallel.
 float bend(float x, float zc) { return .11 * sin(x * 1.6 + zc * 1.1 + uNow * .6) + .05 * sin(x * 3.7 - zc * 2.3 + uNow * .9); }
 // Where a grain is at phase ph of its crossing; fld is the baked field there.
 vec3 pathAt(float ph, float z0, vec4 sd, vec4 se, float hops, out vec4 fld) {
   float x = mix(XS, XE, ph);
-  float zc = z0 - .8 * (ph - .5);
-  float z = zc + bend(x, zc) + hops * .05 * sin(ph * 11. + sd.w * 40.);
+  float zc = z0 + (-.8 + 1.3 * (se.y - .5)) * (ph - .5);
+  float z = zc + bend(x, zc) + .035 * sin(x * mix(5., 9., sd.z) + sd.w * 40. + uNow * 1.7) + hops * .05 * sin(ph * 11. + sd.w * 40.);
   fld = field(vec2(x, z));
-  // Saltation: short hops a few centimetres high. The finest snow just floats.
-  float hop = mix(.6, abs(sin(ph * mix(11., 26., se.x) * 3.14159 + sd.x * 50.)), hops);
-  float h = .006 + .02 * sd.z + (.01 + .07 * sd.w * sd.w) * hop;
+  // Saltation: short hops a few centimetres high. The finest snow creeps along the surface.
+  float hop = abs(sin(ph * mix(11., 26., se.x) * 3.14159 + sd.x * 50.));
+  float h = mix(.004 + .016 * sd.z + .03 * sd.w * sd.w, .006 + .02 * sd.z + (.01 + .07 * sd.w * sd.w) * hop, hops);
   float ride = 1. - se.y * se.y * se.y; // most of it stays with the stream, some settles out
   return vec3(x, fld.x + fld.y * ride + h + fld.y * .22 * (se.z - .5), z);
 }
@@ -159,26 +160,32 @@ void main() {
   float u = uBlown / T + sd.x * 31.;
   float cyc = floor(u), ph = u - cyc;
   float z0 = mix(ZA, ZB, h12(vec2(sd.z * 91.7, cyc + se.w * 13.)));
-  float trail = mix(${g(DRIFT.speck)}, mix(.28, .6, se.x), rib); // metres
+  float trail = mix(${g(DRIFT.speck)}, mix(.14, .38, se.x), rib); // metres
   vec4 fp, fq;
   vec3 p = pathAt(ph, z0, sd, se, 1. - rib, fp);
   vec3 q = pathAt(ph - trail / (XS - XE), z0, sd, se, 1. - rib, fq);
   vCol = vec4(0.); vUv = vec3(position.xy, rib);
 
-  // Streamers: long with the wind, narrow across it, travelling with the snow.
+  // Gusts carry the snow in loose patches a metre or two across that travel
+  // with it. (Patches long with the wind and narrow across it stack into
+  // parallel bands over the whole crest: nothing here is stretched.)
   float xa = p.x + uBlown * ${g((DRIFT.xs - DRIFT.xe) / 3.8)};
   float zc = z0 - .8 * (ph - .5); // across the wind, before the bends
-  float n = vn(vec2(xa * .22, zc * 2.4)) * .65 + vn(vec2(xa * .5 + 7., zc * 6.1)) * .35;
-  float mask = smoothstep(.54, .74, n);
+  float n = vn(vec2(xa * .47 + zc * .21, zc * .62 - xa * .13)) * .6 + vn(vec2(xa * 1.25 + 7., zc * 1.7)) * .4;
+  float mask = smoothstep(.50, .74, n);
   float sp = 1. + .35 * sin(.5 * uNow) + .2 * sin(1.3 * uNow + 1.);
   float gst = .3 + .7 * smoothstep(.6, 1.4, sp + .25 * sin(.41 * p.z + .6 * uNow));
   float expo = smoothstep(-5., -6.6, p.z);
   float life = smoothstep(0., .1, ph) * smoothstep(1., .8, ph);
   float d = length(p - cameraPosition);
-  // Snow is picked up from snow, and a plume thins out as it leaves the surface.
-  float a = uGain * expo * mask * gst * life * exp(-fp.y * 1.4) * (1. - smoothstep(.2, .6, fp.w)) * smoothstep(.3, .9, d);
+  // Snow is picked up from snow. On open ground only a little is moving, close
+  // to the surface. Where the ground falls away under the wind (the lip of a
+  // lump or of the crest) what was creeping along it is thrown clear as a
+  // short plume, which thins out as the stream leaves the surface behind.
+  float plume = .3 * exp(-fp.y * 14.) + 1.5 * smoothstep(.005, .04, fp.y) * exp(-fp.y * 7.);
+  float a = uGain * expo * mask * gst * life * plume * (1. - smoothstep(.2, .6, fp.w)) * smoothstep(.3, .9, d);
   // Half-width on screen; what is narrower than a pixel is drawn a pixel wide and fainter.
-  float wpx = mix(.0009, mix(.012, .035, se.z), rib) / (d * uPx);
+  float wpx = mix(.0009, mix(.028, .07, se.z), rib) / (d * uPx);
   float hw = max(mix(.75, 1., rib), wpx);
   // Crystals flash as they turn.
   float tw = h12(vec2(sd.x * 77.3, floor(uNow * 18. + sd.z * 13.) + sd.w * 5.));
@@ -186,7 +193,7 @@ void main() {
   // A thin layer seen edge-on stacks up along the line of sight; most of that
   // is taken back out so the far crest keeps its faint haze and no more.
   float graz = pow(clamp((cameraPosition.y - p.y) / (d * .4), .1, 1.), .7) * smoothstep(34., 16., d);
-  a *= mix(min(1., 6.25 / (d * d)) * (.5 + glint), .1 * min(1., wpx) * graz, rib);
+  a *= mix(min(1., 6.25 / (d * d)) * (.5 + glint), .04 * min(1., wpx) * graz, rib);
   vec4 c0 = projectionMatrix * viewMatrix * vec4(p, 1.), c1 = projectionMatrix * viewMatrix * vec4(q, 1.);
   if (a < .003 || c0.w < .15 || c1.w < .15) { gl_Position = vec4(2., 2., 2., 1.); return; }
   bool head = position.x > 0.;
