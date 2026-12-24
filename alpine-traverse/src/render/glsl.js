@@ -349,19 +349,26 @@ vec2 reliefGrad(vec2 p, float px, out float hgt, out vec2 gc) {
   return g * 150.;
 }
 
+// How far the surface is snow lying in a snow shadow, 0..1. Two terms below
+// are meant for rock and for ground seen from far off: the light a steep face
+// gets from sunlit ground below it, and a flat 2 % of the sun in every shadow
+// on snow. Close snow in shadow looks down on more shadow, and has its own
+// account of the sunlight around it, so it sets this before calling shade()
+// and both terms give way by that much. Everything else leaves it at 0.
+float gSnowShadow = 0.;
 vec3 shade(Surf s, vec3 V, float sh) {
   float ndl = dot(s.N, uSunDir);
   float lam = clamp(ndl, 0., 1.);
   // Snow scatters light forward and sideways: soften the cosine falloff.
   float dif = mix(lam, mix(lam, sqrt(lam), s.soft), s.snow);
   vec3 sun = uSunCol * dif * sh;
-  vec3 amb = (uSkyAmb * (.5 + .5 * s.N.y) + uBounce * mix(.18, 1., sh) * (.07 + .93 * pow(clamp(1. - s.N.y, 0., 1.), 1.5))) * s.ao;
+  vec3 amb = (uSkyAmb * (.5 + .5 * s.N.y) + uBounce * (mix(.18, 1., sh) - .18 * gSnowShadow) * (.07 + .93 * pow(clamp(1. - s.N.y, 0., 1.), 1.5))) * s.ao;
   // The sky is not uniform: the half away from the sun is brighter and bluer,
   // which is what models relief inside shadow.
   vec3 fillDir = normalize(vec3(-uSunDir.x, .55, -uSunDir.z));
   amb += uSkyAmb * .75 * (max(dot(s.N, fillDir), 0.) - .46) * s.ao;
   // Light bleeding through snow keeps shadowed edges from going flat.
-  amb += s.snow * uSunCol * .02 * (1. - sh) * s.ao;
+  amb += s.snow * uSunCol * .02 * (1. - sh - gSnowShadow) * s.ao;
   vec3 col = s.alb * (sun + amb);
   vec3 H = normalize(V + uSunDir);
   float ndh = max(dot(s.N, H), 0.), vdh = max(dot(V, H), 0.);
