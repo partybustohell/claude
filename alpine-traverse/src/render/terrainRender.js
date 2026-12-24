@@ -279,7 +279,7 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
       float sc = i == 0 ? 17. : 8.;
       vec2 g = wp.xz * sc + float(i) * 17.3, c = floor(g), f = fract(g);
       float h1 = hash12(c + 3.3), h2 = hash12(c + 37.1), h3 = hash12(c + 71.7);
-      if (hash12(c + 11.9) < 1. - (i == 0 ? .5 : .3) * dens) continue;
+      if (hash12(c + 11.9) < 1. - (i == 0 ? .5 : .4) * dens) continue;
       float r = .13 + .17 * h1, w = px * sc;
       // An angular outline: a disc cut by two chords.
       float an = 6.283 * h3;
@@ -288,9 +288,9 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
       // Snow lies over one side, more or less of it.
       float sunk = smoothstep(-.3 * r, .5 * r, q.y + (h1 - .3) * r + .25 * r * (nb - .5));
       float body = (1. - smoothstep(-w, w, dq)) * clamp(2. * r / w, 0., 1.);
-      float a = body * (1. - .85 * sunk);
-      float pit = .22 * (1. - smoothstep(0., .6 * r, dq)) * (1. - body) * clamp(r / w, 0., 1.);
-      vec3 tint = vec3(.125, .105, .09) * (.7 + .6 * h2) * (.8 + .4 * vnoise(g * 9.));
+      float a = body * (1. - .7 * sunk);
+      float pit = .3 * (1. - smoothstep(0., .9 * r, dq)) * (1. - body) * clamp(r / w, 0., 1.);
+      vec3 tint = vec3(.155, .13, .11) * (.7 + .6 * h2) * (.8 + .4 * vnoise(g * 9.));
       if (a + pit > rk) { rk = a + pit; col = mix(vec3(.30, .34, .40), tint, a / (a + pit + 1e-4)); }
     }
     amb = 1.3;
@@ -401,7 +401,10 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     alb = mix(alb, dot(alb, LW) * vec3(1.16, 1., .9), .45 * sunny);
     // Rime on what faces the sky, hoar clinging to the roughness of the faces.
     float ft = smoothstep(.6, .9, N.y) * smoothstep(.42, .66, vnoise(wp.xz * 4.3) * .7 + vnoise(wp.xz * 17.) * .3 + .08);
-    float fd = smoothstep(.66, .9, vnoise3(wp * vec3(5., 13., 5.) + 11.)) * smoothstep(.5, .75, vnoise3(wp * .9 + 2.)) * smoothstep(.1, .45, N.y) * .45;
+    // (The low ledge at the top of the bank is scoured bare.)
+    float scour = smoothstep(-4.9, -5.2, wp.z) * smoothstep(1.5, 1.2, yb);
+    ft *= 1. - .8 * scour;
+    float fd = smoothstep(.66, .9, vnoise3(wp * vec3(5., 13., 5.) + 11.)) * smoothstep(.5, .75, vnoise3(wp * .9 + 2.)) * smoothstep(.1, .45, N.y) * .45 * (1. - .7 * scour);
     // Snow holds on the wider ledges, in lenses.
     float fs = seamTop * smoothstep(.45, .6, vnoise3(wp * vec3(2.6, 1.1, 2.6) + 5.)) * smoothstep(.012, .028, max(-dl0, -dl1));
     frost = max(max(ft, fd), fs);

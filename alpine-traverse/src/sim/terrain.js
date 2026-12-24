@@ -496,7 +496,7 @@ const SUN_HL = Math.hypot(SUN[0], SUN[2]), SUN_UX = SUN[0] / SUN_HL, SUN_UZ = SU
 // of the bank the lowest beds run on under it as a ledge that barely clears
 // the snow, its edge at xr.
 const FACE = { xa: 0.97, za: -4.4, zj: -4.35, back: 2.35, v: 0.93, xr: 0.78, kLow: 10 };
-const faceXL = (z) => (z < FACE.za ? FACE.xa + FACE.v * (FACE.za - z) : FACE.xa + (FACE.back - FACE.xa) * sstep(-4.3, -2.8, z));
+const faceXL = (z) => (z < FACE.za ? FACE.xa + FACE.v * (FACE.za - z) : FACE.xa + (FACE.back - FACE.xa) * Math.max(sstep(-4.3, -2.8, z), sstep(-3.9, -3.3, z)));
 const faceLow = (z) => { const v = faceXL(z); return z < -5.1 ? FACE.xr + (v - FACE.xr) * sstep(-5.4, -5.1, z) : v; };
 // Where the sun's ray through (x0, sz) on the ground meets the wall up the bank.
 const faceOnRay = (sz) => { const x = (FACE.xa + FACE.v * (FACE.za - sz + SUN_SH * BT.x0)) / (1 + FACE.v * SUN_SH); return x < FACE.xa ? FACE.xa : x > 2.4 ? 2.4 : x; };
@@ -747,7 +747,7 @@ function shelfTop(x, z, h) {
   const d = x - faceXL(z) + SHELF.out * w;
   if (d < -0.2 || d > w + 0.45) return NONE;
   // The front is a broken edge, not a ruled one.
-  const e = d + 0.035 * (noise2(z * 9.1 + 2.2, x * 9.1) - 0.5) + 0.02 * (noise2(z * 23.0, x * 23.0 + 5.5) - 0.5);
+  const e = d + 0.04 * (noise2(z * 7.3 + 2.2, x * 7.3) - 0.5);
   const top = bedPlane(SHELF.k, x, z) - bedDip(x, z) + SHELF.lift + 0.03 * (noise2(x * 3.3 + 7.1, z * 3.3) - 0.5);
   if (top <= h + 0.04) return NONE;
   _shelfIn = e;
@@ -756,17 +756,41 @@ function shelfTop(x, z, h) {
   let y = top - 0.7 * (1 - edgeProfile(e / r, RAMP / r, 0.28));
   if (y <= h + 0.02) return NONE;
   // The lens: thickest against the wall, thinning out to the lip and to both ends.
-  if (e > 0.05) {
+  // Its edge on the rock wanders by a hand, over lengths the lattice can draw.
+  const el = d - 0.03 + 0.05 * (noise2(z * 3.1 + 0.7, 1.3) - 0.5);
+  if (el > 0.02) {
     const a = sstep(SHELF.z1 - 0.02, SHELF.z1 + 0.2, z) * sstep(SHELF.z2 + 0.2, SHELF.z2 - 0.06, z);
-    const sd = SHELF.snow * a * a * sstep(0.05, 0.13, e) * (0.5 + 0.5 * Math.min(1, e / w)) * (0.8 + 0.4 * noise2(x * 5.3 + 1.1, z * 5.3));
-    if (sd > 0.004) { _lodged = Math.max(_lodged, sstep(0.004, 0.035, sd)); y += sd; }
+    const sd = SHELF.snow * a * a * sstep(0.02, 0.2, el) * (0.8 + 0.4 * noise2(x * 2.3 + 1.1, z * 2.3));
+    if (sd > 0.004) { _lodged = Math.max(_lodged, sstep(0.004, 0.06, sd)); y += sd; }
   }
   return y;
+}
+// ---- A slab at the top of the bank: the ledge that runs under the snow there
+// shows again for a pace this side of it, a hand's breadth clear of the snow
+// beside the track, scoured bare. It lies in the wall's shade and casts none.
+const SLAB = { x0: 0.86, x1: 1.36, z0: -5.47, z1: -5.17, up: 0.06 };
+function slabTop(x, z, h) {
+  if (x < SLAB.x0 - 0.1 || x > SLAB.x1 || z < SLAB.z0 || z > SLAB.z1) return NONE;
+  // Its edge toward the track wanders, and runs away from it at the near end.
+  const xe = SLAB.x0 + 0.25 * sstep(SLAB.z1 - 0.14, SLAB.z1, z) + 0.06 * (noise2(z * 4.1 + 6.6, 2.9) - 0.5);
+  const e = Math.min(x - xe, 1.2 * (SLAB.x1 - x), 2 * (z - SLAB.z0), 0.8 * (SLAB.z1 - z)) + 0.03 * (noise2(x * 8.3 + 1.9, z * 8.3) - 0.5);
+  if (e <= 0) return NONE;
+  return h + SLAB.up * sstep(0, 0.07, e) * (0.75 + 0.5 * noise2(x * 3.7 - 2.2, z * 3.7 + 8.1));
 }
 // Top of the buttress at (x, z) where it stands above the snow surface h, or
 // NONE; sets _lodged, and _edge where no rock stands.
 function buttressTop(x, z, h) {
-  const y = buttressBeds(x, z, h);
+  let y = buttressBeds(x, z, h);
+  // Beside the track at the top of the bank the ledge is worn down to within
+  // a hand's breadth of the snow, so that it lies in the wall's shade with it.
+  if (z < SLAB.z0 + 0.12 && z > -6.1 && x < 1.5 && y > h + 0.05) {
+    const lim = h + 0.05 + 0.04 * noise2(x * 3.7 - 2.2, z * 3.7 + 8.1) + 1.2 * Math.max(0, x - 1.12) + 1.5 * Math.max(0, -5.75 - z);
+    if (y > lim) { const a = sstep(SLAB.z0 + 0.12, SLAB.z0 - 0.02, z); y = lerp(y, lim, a); _over = y - h; }
+  }
+  if (z > SLAB.z0 && z < SLAB.z1 && x < SLAB.x1) {
+    const t = slabTop(x, z, h);
+    if (t > NONE) { _hull = true; if (t > y) { _lodged = 0; _over = t - h; _cov = 1; y = t; } }
+  }
   if (z <= SHELF.z0 || z >= SHELF.z3) return y;
   const lodged = _lodged, over = _over;
   _lodged = 0;
@@ -906,7 +930,7 @@ function rockOver(x, z, h) {
       // in patches: a few hundredths of rock value mark where (render only).
       const dv = faceXL(z) - SHELF.out * shelfW(z) - x;
       if (dv > -0.25 && dv < 0.52) {
-        const cz = 0.045 * sstep(0.52, 0.24, dv) * sstep(BT.zf + 0.5, BT.zf + 1.0, z - SUN_SH * (x - BT.x0)) * sstep(0.2, 0.7, roofAt(faceXL(z) + 0.2, z) - h) * (0.55 + 0.45 * sstep(0.2, 0.45, noise2(x * 2.3 + 3.7, z * 2.3 - 8.1))) * sstep(0.58, 0.7, x - trackX(z));
+        const cz = 0.045 * sstep(0.52, 0.24, dv) * sstep(BT.zf + 0.5, BT.zf + 1.0, z - SUN_SH * (x - BT.x0)) * sstep(0.2, 0.7, roofAt(faceXL(z) + 0.2, z) - h) * (0.55 + 0.45 * sstep(0.2, 0.45, noise2(x * 2.3 + 3.7, z * 2.3 - 8.1))) * sstep(0.64, 0.76, x - trackX(z));
         if (cz > _rock) _rock = cz;
       }
     }
