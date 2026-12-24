@@ -177,7 +177,7 @@ void main() {
   // Held and worn things sit just above bright snow: where the air round a shadowed or back-facing
   // spot is in sunshine, its sideways and downward faces get the warm light the snow throws back
   // (shade() gives shadowed surfaces only a fifth of it).
-  float side = .16 + .84 * pow(1. - max(N.y, 0.), 1.5);
+  float side = .16 + .84 * pow(clamp(1. - N.y, 0., 1.), 1.5);
   col += s.alb * uBounce * vec3(1.16, 1.1, .99) * max(lit - sh, 0.) * side * s.ao;
 
   vec3 H = normalize(V + uSunDir);
@@ -188,7 +188,7 @@ void main() {
     float wrap = clamp((ndl + .28) / 1.28, 0., 1.);
     col += alb * uSunCol * shw * max(wrap - lam, 0.) * .5;
     // fibres catch the light at grazing angles
-    float fz = pow(1. - nv, 3.);
+    float fz = pow(clamp(1. - nv, 0., 1.), 3.);
     vec3 sheen = mix(alb, vec3(dot(alb, vec3(.3, .5, .2))), .3) * 1.5 + .025;
     vec3 ambE = uSkyAmb * (.55 + .45 * N.y) + uBounce * mix(.18, 1., lit) * (.5 - .5 * N.y);
     col += sheen * fz * (uSunCol * shw * (.25 + .75 * wrap) + ambE * s.ao) * mix(.3, .6, shell);
@@ -199,13 +199,13 @@ void main() {
   } else {
     // mirror reflection of the surroundings
     vec3 R = reflect(-V, N);
-    float fr = pow(1. - nv, 5.), gloss = 1. - rough;
+    float fr = pow(clamp(1. - nv, 0., 1.), 5.), gloss = 1. - rough;
     vec3 F = mix(vec3((.04 * gloss + .96 * fr * gloss * gloss)), vColor + (1. - vColor) * fr, metal);
     col += envRefl(R, rough, lit) * F * mix(1., .62, metal);
     // sun highlight, energy-normalised so smooth things glint and rough ones glow
     float a = max(rough * rough, .04), pw = 2. / (a * a) - 2.;
     vec3 Fh = mix(vec3(.04), vColor, metal);
-    Fh += (1. - Fh) * pow(1. - vdh, 5.);
+    Fh += (1. - Fh) * pow(clamp(1. - vdh, 0., 1.), 5.);
     col += uSunCol * sh * smoothstep(0., .1, ndl) * min(Fh * pow(ndh, pw) * (pw + 2.) * .125 * mix(1., .25, metal), vec3(mix(6., 2., metal)));
   }
   gl_FragColor = vec4(finish(col) * uFade, 1.);
