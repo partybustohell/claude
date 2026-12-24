@@ -702,21 +702,30 @@ let _relief = 0;
 export const lastRelief = () => _relief; // 0..1: how much relief was applied
 
 // Facet size (m), distance where the scale ends, distance where it is at
-// full strength, amplitude. The mesh cell at distance d is about d / 256.
+// full strength, amplitude, and how far the scale goes from tilted planes
+// (0) to broken crag (1): treads that lie level, risers that stand, blocks
+// set above and below their neighbours, all meeting in narrow creases. The
+// big scales shape whole faces and keep the planes; the small ones make the
+// crags beside the ridge. The mesh cell at distance d is about d / 256.
 const CRAG = [
-  [130, 5200, 4100, 0.55],
-  [58, 2600, 2000, 0.7],
-  [26, 1300, 1000, 0.8],
-  [11.5, 650, 500, 0.85],
-  [5, 320, 240, 0.85],
+  [130, 5200, 4100, 0.55, 0],
+  [58, 2600, 2000, 0.7, 0.3],
+  [26, 1300, 1000, 0.8, 1],
+  [11.5, 650, 500, 0.85, 1],
+  [5, 320, 240, 0.85, 1],
 ];
+// Nothing changes on the climber's ridge: broken crag starts CRAG_OUT metres
+// outside the near region and is complete CRAG_RAMP metres further on.
+const CRAG_OUT = 40, CRAG_RAMP = 100;
+const outsideNear = (x, z) => Math.hypot(Math.max(0, NEAR.x0 - x, x - NEAR.x1), Math.max(0, NEAR.z0 - z, z - NEAR.z1));
 // Facets are made on demand and kept per scale in a table around the
-// origin: 8 numbers per lattice cell, NaN where not made yet.
+// origin: FS numbers per lattice cell, NaN where not made yet.
+const FS = 9;
 const _facets = CRAG.map((C, k) => {
   const r = Math.ceil((C[1] + 15) / C[0]) + Math.ceil((3 + 7 * k) * 0.61) + 2;
   return { r, dim: 2 * r + 1, f: null };
 });
-const _spare = new Float64Array(8);
+const _spare = new Float64Array(FS);
 let _facetsDem = _spare; // the data the tables were made for (none yet)
 let _fa = _spare; // the table the last facetAt() answered from
 
@@ -735,17 +744,20 @@ function slopeFall(x, z, e) {
 
 // One facet of scale k: a plane through a jittered lattice point, set out
 // along the fall line there. A third of the facets lie back as benches, the
-// rest stand steeper, and all of them tilt sideways.
+// rest stand steeper, and all of them tilt sideways. In broken crag more of
+// them are treads, levelled almost flat so that snow lies on them, the
+// risers between stand steeper still, and whole blocks are set up or down.
 function facetAt(k, cx, cz) {
   const F = _facets[k], i = cx + F.r, j = cz + F.r;
   let o = 0;
   if (i >= 0 && j >= 0 && i < F.dim && j < F.dim) {
-    _fa = F.f; o = (j * F.dim + i) * 8;
+    _fa = F.f; o = (j * F.dim + i) * FS;
     if (_fa[o] === _fa[o]) return o;
   } else _fa = _spare;
-  const cell = CRAG[k][0], seed = 3 + 7 * k;
+  const C = CRAG[k], cell = C[0], seed = 3 + 7 * k;
   const px = cx + 0.1 + 0.8 * hash2(cx + seed, cz), pz = cz + 0.1 + 0.8 * hash2(cx, cz + 57 + seed);
-  const sf = slopeFall((px - seed * 0.37) * cell, (pz + seed * 0.61) * cell, Math.max(8, 0.25 * cell));
+  const wx = (px - seed * 0.37) * cell, wz = (pz + seed * 0.61) * cell;
+  const sf = slopeFall(wx, wz, Math.max(8, 0.25 * cell));
   const sc = Math.min(sf[0], 1.6);
   const r3 = hash2(cx - 17, cz + 5 * seed), r4 = hash2(cx + 3 * seed, cz - 29), r5 = hash2(cx + 11 * seed, cz + 43);
   const c = _fa;
@@ -756,6 +768,17 @@ function facetAt(k, cx, cz) {
   // Seen in plan a steep face is foreshortened down the fall line: this
   // squeezes the facet the same way, so it keeps its shape on the face.
   c[o + 7] = Math.min(sf[0] * sf[0], 1);
+  c[o + 8] = 7;
+  // A facet reaches 1.1 cells from its centre, so one that close to the
+  // unchanged ground stays as it was.
+  const g = C[4] * sstep(CRAG_OUT + 1.1 * cell + 2, CRAG_OUT + 1.1 * cell + 2 + CRAG_RAMP, outsideNear(wx, wz));
+  if (g > 0) {
+    const s = Math.min(sf[0], 2.2) / C[3]; // a slope of the plane, in cells, that cancels the ground's
+    c[o + 4] = lerp(c[o + 4], r3 < 0.4 ? -(0.45 + 0.9 * r3) * s : (0.12 + 0.5 * (r3 - 0.4)) * s, g);
+    c[o + 5] = lerp(c[o + 5], 0.6 * (2 * r4 - 1) * sc, g);
+    c[o + 6] = lerp(c[o + 6], 0.55 * (r5 - 0.5) * sc, g);
+    c[o + 8] = lerp(7, 18, g);
+  }
   return o;
 }
 
@@ -781,7 +804,7 @@ function cragFacets(k, x, z) {
       const d = dx * dx + dz * dz + c[o + 7] * a * a;
       if (d >= 1.2) continue;
       if (d < reach) reach = d;
-      const wgt = Math.exp(-7 * d) * (1 - d / 1.2) ** 2;
+      const wgt = Math.exp(-c[o + 8] * d) * (1 - d / 1.2) ** 2;
       // A plane near the facet's own centre that levels off beyond it.
       const ac = a < -0.5 ? -0.5 : a > 0.5 ? 0.5 : a, bc = b < -0.5 ? -0.5 : b > 0.5 ? 0.5 : b;
       sh += wgt * (c[o + 6] + c[o + 4] * ac + c[o + 5] * bc);
@@ -795,17 +818,24 @@ function rockRelief(x, z, w) {
   _relief = 0;
   const d = Math.hypot(x, z + 15);
   if (d >= RELIEF_R) return 0;
-  const steep = sstep(0.75, 1.45, slopeFall(x, z, 12)[0]) * w;
-  if (steep <= 0) return 0;
-  if (_facetsDem !== DEM) { _facetsDem = DEM; for (const F of _facets) F.f = new Float64Array(F.dim * F.dim * 8).fill(NaN); }
+  // Planes break only the steep faces; crag takes in the rougher ground
+  // around them as well.
+  const s = slopeFall(x, z, 12)[0];
+  const steep = sstep(0.75, 1.45, s) * w;
+  const gc = sstep(CRAG_OUT, CRAG_OUT + CRAG_RAMP, outsideNear(x, z));
+  const rough = gc > 0 ? sstep(0.5, 1.05, s) * w : steep;
+  if (rough <= 0) return 0;
+  if (_facetsDem !== DEM) { _facetsDem = DEM; for (const F of _facets) F.f = new Float64Array(F.dim * F.dim * FS).fill(NaN); }
   let h = 0, any = 0;
   for (let k = 0; k < CRAG.length; k++) {
     const C = CRAG[k];
     if (d >= C[1]) break;
-    const f = sstep(C[1], C[2], d);
+    const f = sstep(C[1], C[2], d) * (gc > 0 ? lerp(steep, rough, gc * C[4]) : 1);
+    if (f <= 0) continue;
     h += f * C[3] * C[0] * cragFacets(k, x, z);
     if (f > any) any = f;
   }
+  if (gc > 0) { _relief = any; return h; }
   _relief = steep * any;
   return steep * h;
 }
