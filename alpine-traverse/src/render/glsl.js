@@ -143,7 +143,7 @@ vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
   float dist = length(v);
   float h = (cam.y + wp.y) * .5;
   float dens = exp(-max(h + 1040., 0.) / 1300.);
-  float t = 1. - exp(-dist * dens / 5500.);
+  float t = 1. - exp(-dist * dens / 4000.);
   vec3 d = v / dist;
   lit = clamp(lit, 0., 1.);
   lit *= lit * lit;
@@ -254,8 +254,6 @@ float sunShadow(vec3 wp, float biasNear, float biasFar) {
 `;
 
 export const SURFACE = /* glsl */ `
-const float BED_T = ${f(BED.t)}, BED_DZ = ${f(BED.dz)}, BED_DX = ${f(BED.dx)}, BED_WA = ${f(BED.wa)}, BED_WX = ${f(BED.wx)}, BED_WZ = ${f(BED.wz)};
-
 struct Surf { vec3 alb; vec3 N; float gloss; float snow; float ao; float spark; float soft; };
 
 // View-dependent sparkle from individual grains.
@@ -276,45 +274,34 @@ float glints(vec3 wp, vec3 N, vec3 V, float px) {
   return g;
 }
 
-// Bedded rock, mirroring the rock geometry in sim/terrain.js (BED): beds of
-// varying thickness cut into bricks by joints across x and across z.
-const float BED_A1 = ${f(BED.a1)}, BED_F1 = ${f(BED.f1)}, BED_A2 = ${f(BED.a2)}, BED_F2 = ${f(BED.f2)}, BED_WM = ${f(BED.wm)}, BED_MX = ${f(BED.mx)};
-const vec4 BED_JA = vec4(${BED.ja.map(f).join(', ')}), BED_JB = vec4(${BED.jb.map(f).join(', ')}), BED_JJ = vec4(${BED.jj.map(f).join(', ')});
-
-// Place of a point in the bedding: x = bed index, y = metres above the bed's
-// lower plane, z = metres below its upper plane.
-vec3 rockBed(vec3 wp) {
-  float q = (wp.y + BED_DZ * wp.z + BED_DX * wp.x + BED_WA * sin(BED_WX * wp.x + BED_WZ * wp.z)) / BED_T;
-  float w = q + BED_A1 * sin(BED_F1 * q) + BED_A2 * sin(BED_F2 * q + 1.);
-  float th = BED_T / (1. + BED_A1 * BED_F1 * cos(BED_F1 * q) + BED_A2 * BED_F2 * cos(BED_F2 * q + 1.));
-  float j = floor(w);
-  return vec3(j, (w - j) * th, (j + 1. - w) * th);
+// Bedding of the buttress, mirroring its geometry in sim/terrain.js (BED):
+// fracture planes that lie roughly level, each with its own waves, some of
+// them lenses that swell from and pinch out against the plane below.
+const int BED_N = ${BED.n};
+const float BED_Y[BED_N] = float[BED_N](${BED.y.map(f).join(', ')});
+const float BED_LENS[BED_N] = float[BED_N](${BED.lens.map(f).join(', ')});
+const float BED_OPEN[BED_N] = float[BED_N](${BED.open.map(f).join(', ')});
+const vec4 BED_U1[BED_N] = vec4[BED_N](${BED.u1.map((v) => `vec4(${v.map(f).join(', ')})`).join(', ')});
+const vec4 BED_U2[BED_N] = vec4[BED_N](${BED.u2.map((v) => `vec4(${v.map(f).join(', ')})`).join(', ')});
+const vec4 BED_W0 = vec4(${BED.warp[0].map(f).join(', ')}), BED_W1 = vec4(${BED.warp[1].map(f).join(', ')}), BED_W2 = vec4(${BED.warp[2].map(f).join(', ')});
+// Bedding height of a point is its height plus this.
+const vec4 BED_F[${BED.flex.length}] = vec4[${BED.flex.length}](${BED.flex.map((v) => `vec4(${v.map(f).join(', ')})`).join(', ')});
+float bedDip(vec2 p) {
+  float t = 0.;
+  for (int i = 0; i < ${BED.flex.length}; i++) t += BED_F[i].w * smoothstep(-${f(BED.flexW)}, ${f(BED.flexW)}, dot(BED_F[i].xy, p) - BED_F[i].z);
+  return t + ${f(BED.dz)} * p.y + ${f(BED.dx)} * p.x + BED_W0.x * sin(dot(BED_W0.yz, p) + BED_W0.w) + BED_W1.x * sin(dot(BED_W1.yz, p) + BED_W1.w) + BED_W2.x * sin(dot(BED_W2.yz, p) + BED_W2.w);
 }
-// Nearest joint of one set (0 across x, 1 across z) in bed j at coordinate c,
-// for joints spaced w apart: x = signed distance in metres, y = its index.
-vec2 rockJointW(float c, float w, float j, float set) {
-  float g = c / w, n = floor(g);
-  float ph = BED_JJ.z * j + BED_JJ.w * set;
-  float b0 = n + BED_JJ.x * sin(BED_JJ.y * n + ph), b1 = n + 1. + BED_JJ.x * sin(BED_JJ.y * (n + 1.) + ph);
-  return g - b0 < b1 - g ? vec2((g - b0) * w, n) : vec2((g - b1) * w, n + 1.);
-}
-vec2 rockJoint(float c, float j, float set) {
-  vec4 P = set < .5 ? BED_JA : BED_JB;
-  return rockJointW(c, P.x + P.y * sin(P.z * j + P.w), j, set);
-}
-
-// Procedural tone of the bedded rock without the scans: albedo, a crack mask
-// along the bed planes and the position within the bed (1 at its base).
-vec3 rockAlbedo(vec3 wp, float scale, out float crack, out float tread) {
-  vec3 q = wp / scale;
-  vec3 bd = rockBed(q);
-  float tone = hash12(vec2(bd.x, 3.7));
-  float n = fbm3(q * vec3(2.2, 6., 2.2));
-  vec3 a = vec3(.26, .205, .155) * (.55 + .3 * tone + .5 * n);
-  a = mix(a, a * vec3(1.25, .92, .72), smoothstep(.55, .8, vnoise3(q * .9 + 4.)) * .5); // rusty staining
-  crack = 1. - smoothstep(.004, .012, min(bd.y, bd.z));
-  tread = bd.z / (bd.y + bd.z);
-  return a * (1. - .65 * crack);
+// Place of a point in the bedding: x = index of the plane below it, y = metres
+// above that plane, z = metres below the plane above it, w = bedding height.
+vec4 rockBed(vec3 wp) {
+  float yb = wp.y + bedDip(wp.xz), p = -1e4, lo = -1e4, hi = 1e4, k = 0.;
+  for (int i = 0; i < BED_N; i++) {
+    float v = BED_Y[i] + BED_U1[i].x * sin(dot(BED_U1[i].yz, wp.xz) + BED_U1[i].w) + BED_U2[i].x * sin(dot(BED_U2[i].yz, wp.xz) + BED_U2[i].w);
+    p = BED_LENS[i] > .5 ? p + max(v, 0.) : v;
+    if (p > yb) { hi = p; break; }
+    lo = p; k = float(i);
+  }
+  return vec4(k, yb - lo, hi - yb, yb);
 }
 
 // Eroded fractal relief for distant faces (derivative-damped fbm after

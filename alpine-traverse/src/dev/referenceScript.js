@@ -1,6 +1,6 @@
 // Keyframes for the 30 s reference pass, following the film's timing.
 // Yaw: 0 looks along the route, positive is left. Pitch: negative looks down.
-// The player starts at yaw -14, pitch -60 (looking down at the planted axe).
+// The player starts at yaw -14, pitch -65 (looking down at the planted axe).
 //
 // The look keys were read off the film a quarter second at a time: pitch from
 // the height of the horizon where it shows and from how far the head has
@@ -13,7 +13,7 @@ export const referenceScript = {
   duration: 30,
   look: [
     // 0-1 s: over the planted axe; the head settles a little lower as the view opens.
-    [0.0, -14, -60], [0.3, -14, -63.5], [0.85, -14, -65], [1.05, -13, -62.5],
+    [0.0, -14, -65], [0.3, -14, -65.3], [0.85, -14, -65], [1.05, -13, -62.5],
     // 1-3.5 s: the head comes up along the track first, then swings left across the valley.
     [1.25, -11, -55], [1.5, -4.5, -43.5], [1.75, 4.5, -34], [2.0, 12.5, -28], [2.25, 20.5, -24],
     [2.5, 31, -20], [2.75, 42.5, -17], [3.0, 53, -14.5], [3.25, 60, -13.5], [3.5, 63, -14.2],
@@ -57,5 +57,5 @@ export const referenceScript = {
   // Axe button holds. Planted at the start and lifted once the first step has passed it; a touch at
   // the foot of the bank; three plants up the bank, each held while the body walks past it; then one
   // with each look down at the track along the crest.
-  axe: [[0, 1.1], [5.75, 6.5], [8.2, 10.35], [11.2, 13.1], [13.4, 14.4], [16.3, 17.1], [20.6, 21.5], [25.0, 26.0]],
+  axe: [[0, 1.1], [5.75, 6.5], [8.0, 10.4], [10.82, 13.15], [13.33, 14.4], [16.3, 17.1], [20.6, 21.5], [25.0, 26.0]],
 };
