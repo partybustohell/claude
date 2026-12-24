@@ -26,8 +26,14 @@ export const POSE = {
 };
 
 const smooth = (t) => t * t * (3 - 2 * t);
-export const STOOP_FWD = 0.22, STOOP_DROP = 0.16;
-export const stoopOf = (pitch) => sstep(-28 * DEG, -76 * DEG, pitch);
+// Looking down at the feet is a bow from the hips: they go back as the trunk comes forward,
+// so the eye stays over the boots instead of swinging out ahead of them with the head
+// (STOOP_FWD, metres along the trunk's heading, negative is back), and late in the bow the
+// back rounds and the head sinks (STOOP_DROP). stoopOf is 0 upright and 1 looking straight
+// down; it fades when the head is turned aside, because looking over a shoulder is done
+// with the neck, not the back.
+export const STOOP_FWD = -0.27, STOOP_DROP = 0.16;
+export const stoopOf = (pitch, neckYaw = 0) => sstep(-58 * DEG, -76 * DEG, pitch) * sstep(75 * DEG, 35 * DEG, Math.abs(wrapPi(neckYaw)));
 const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
 
 export class Player {
@@ -600,11 +606,13 @@ export class Player {
     }
     this._frame();
     if (this.axe.state === 'planted') this._solveGrip();
-    // Left hand hangs and swings against the stride.
-    const sw = -Math.sin(this.swing) * 0.03;
-    const lx = this.sLx - this.tRight[0] * 0.05 + this.tFwd[0] * (0.05 + sw) - this.tUp[0] * 0.58;
-    const ly = this.sLy - this.tRight[1] * 0.05 + this.tFwd[1] * (0.05 + sw) - this.tUp[1] * 0.58;
-    const lz = this.sLz - this.tRight[2] * 0.05 + this.tFwd[2] * (0.05 + sw) - this.tUp[2] * 0.58;
+    // Left arm hangs plumb from the shoulder, held a little out from the hip for balance,
+    // and swings against the stride: looking down, the hand shows at the frame edge only
+    // on its forward swing.
+    const la = 0.075 - Math.sin(this.swing) * 0.075;
+    const lx = this.sLx - this.R[0] * 0.22 + this.F[0] * la;
+    const ly = this.sLy - 0.47;
+    const lz = this.sLz - this.R[1] * 0.22 + this.F[1] * la;
     const kk = Math.min(1, dt * 12);
     this.lhx += (lx - this.lhx) * kk; this.lhy += (ly - this.lhy) * kk; this.lhz += (lz - this.lhz) * kk;
     this._writePose();
@@ -626,12 +634,12 @@ export class Player {
     // Head-local offset (0, camUp, -camFwd) rotated by pitch then yaw.
     const oy = BODY.camUp * cp + BODY.camFwd * sp;
     const oz = BODY.camUp * sp - BODY.camFwd * cp;
-    // Looking down at the feet bends the neck and upper back: the head comes
-    // forward of the knees and lower. View only; reach is solved from the hips.
-    const stoop = stoopOf(this.headPitch);
-    p[P.CAM] = nx + sy * (oz - STOOP_FWD * stoop);
-    p[P.CAM + 1] = ny + oy - STOOP_DROP * stoop + this.bob + 0.0035 * amp * br;
-    p[P.CAM + 2] = nz + cy * (oz - STOOP_FWD * stoop);
+    // The stoop (see STOOP_FWD): back along the trunk's heading, and down. View only;
+    // reach is solved from the hips.
+    const stoop = stoopOf(this.headPitch, this.headYaw - this.torsoYaw);
+    p[P.CAM] = nx + sy * oz + this.F[0] * STOOP_FWD * stoop;
+    p[P.CAM + 1] = ny + oy - STOOP_DROP * stoop * stoop + this.bob + 0.0035 * amp * br;
+    p[P.CAM + 2] = nz + cy * oz + this.F[1] * STOOP_FWD * stoop;
     for (let s = 0; s < 2; s++) {
       const f = this.feet[s], o = s === 0 ? P.FL : P.FR;
       p[o] = f.x; p[o + 1] = f.y; p[o + 2] = f.z; p[o + 3] = f.yaw; p[o + 4] = f.pitch; p[o + 5] = f.roll;
