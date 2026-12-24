@@ -266,6 +266,63 @@ void main() {
 }
 `;
 
+// ---------------------------------------------------------- exposure blur
+// The camera's shutter is open for part of each frame interval and whatever
+// moves across the image in that time is drawn out along its path. Measured on
+// the reference film (60 frames a second): about a third of the interval, 1/180 s.
+// Each pixel is carried back through the scene depth to where the camera of one
+// interval earlier saw it, and the frame is averaged along that share of the
+// way: a head turn smears everything alike, a step smears the near ground more
+// than the far. It works on the exposed linear frame, ahead of glow, response
+// curve and grain.
+const MB = {
+  shutter: 1 / 3,     // exposure as a share of the interval
+  interval: 1 / 60,   // seconds; the earlier pose handed to render() is this much older in simulation time
+  taps: 8,            // scene lookups per blurred pixel
+  maxLen: 0.02,       // longest blur, as a share of the frame height
+  reach: [0.7, 1.2],  // metres: nearer than this is the climber's own arm, hand and axe, which travel with the camera
+};
+const MBLUR_FRAG = /* glsl */ `
+uniform sampler2D tScene;       // exposed scene-linear, read at full resolution
+uniform highp sampler2D tDepth; // depth of the near partition (1 = distant terrain and sky)
+uniform mat4 uReproj;           // this frame's clip space to that of the camera one interval earlier
+uniform vec4 uMB;               // x: exposure as a share of the interval, y: longest blur (px), z: near plane, w: far plane (m)
+uniform vec2 uReach;
+uniform vec2 uRes;
+uniform vec4 uCam;
+// (Hash after Dave Hoskins, "Hash without Sine", MIT.)
+float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+// Where the earlier camera saw the point that is at uv with depth d now.
+vec2 earlier(vec2 uv, float d) {
+  vec4 q = uReproj * vec4(uv * 2. - 1., d * 2. - 1., 1.);
+  return q.w > 1e-5 ? q.xy / q.w * .5 + .5 : uv;
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uRes;
+  float d = texture(tDepth, uv).r;
+  float dist = uMB.z * uMB.w / (uMB.w - d * (uMB.w - uMB.z)); // metres in front of the lens
+  // The far plane stands for infinity: what the camera's turning does alone.
+  // What its travel adds counts for the world, not for the things in the
+  // climber's own hands: those within arm's reach go with the camera.
+  vec2 turn = uv - earlier(uv, 1.), all = uv - earlier(uv, d);
+  vec2 v = mix(turn, all, smoothstep(uReach.x, uReach.y, dist)) * uMB.x * uRes; // pixels crossed during the exposure
+  float len = length(v);
+  vec3 c;
+  if (len > .5) {
+    v *= min(1., uMB.y / len) / uRes;
+    // The taps are spread evenly along the path and shifted by a different
+    // amount in every pixel, so a long blur shows as fine noise, not as steps.
+    float j = hash12(gl_FragCoord.xy + uCam.y * 61.);
+    c = vec3(0.);
+    for (int i = 0; i < MB_TAPS; i++) c += textureLod(tScene, uv + v * ((float(i) + j) / float(MB_TAPS) - .5), 0.).rgb;
+    c *= 1. / float(MB_TAPS);
+  } else {
+    c = textureLod(tScene, uv, 0.).rgb;
+  }
+  gl_FragColor = vec4(c, 1.);
+}
+`;
+
 class Shadows {
   constructor(shared, size) {
     this.shared = shared;
@@ -452,6 +509,8 @@ export class Gfx {
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: post ? false : (opts.msaa ?? true), powerPreference: 'high-performance', stencil: false });
     if (post && !r.extensions.has('EXT_color_buffer_float') && !r.extensions.has('EXT_color_buffer_half_float')) post = false;
     this.post = post;
+    // Exposure blur (MBLUR_FRAG) is part of the post pass; ?mblur=0 leaves it out for comparisons.
+    this.mblur = post && (opts.mblur ?? true);
     r.setPixelRatio(1);
     r.autoClear = false;
     r.toneMapping = THREE.NoToneMapping;
@@ -532,7 +591,10 @@ export class Gfx {
     this.rtGlow = mk(true);
     // Mips of the scene are only needed once both depth partitions are in.
     this.sceneFar.onBeforeRender = () => { scene.texture.generateMipmaps = false; };
-    this.sceneNear.onBeforeRender = () => { scene.texture.generateMipmaps = true; };
+    // (While the exposure blur runs, the composite reads the blurred copy and
+    // its mips instead. A scene target that has just been made still gets its
+    // own once, or it is not a complete texture to read from.)
+    this.sceneNear.onBeforeRender = () => { scene.texture.generateMipmaps = !this._mbOn || this._mbFresh; };
     const U = (v) => ({ value: v });
     this.postU = {
       ...this.shared,
@@ -541,9 +603,22 @@ export class Gfx {
       uGlow: U(new THREE.Vector4(0.05, 0.025, 0.025, 0.5)), // halation, wide glow, veiling flare, chroma softness
     };
     this.blurU = { tSrc: U(null), uInvSize: U(new THREE.Vector2()), uStep: U(new THREE.Vector4()) };
+    // Exposure blur: the scene drawn out along each pixel's path, with mips for the composite and the glow chain.
+    this.rtMB = mk(true);
+    this.mbU = {
+      tScene: U(scene.texture), tDepth: U(scene.depthTexture), uReproj: U(new THREE.Matrix4()),
+      uMB: U(new THREE.Vector4(MB.shutter, 16, this.camNear.near, this.camNear.far)), uReach: U(new THREE.Vector2(MB.reach[0], MB.reach[1])),
+      uRes: this.shared.uRes, uCam: this.shared.uCam,
+    };
+    this.mbCam = new THREE.Object3D(); // the camera one interval earlier
+    this.mbM = [new THREE.Matrix4(), new THREE.Matrix4()];
+    this.mbV = new THREE.Vector4();
+    this._mbOn = false;
     const mat = (fragmentShader, uniforms) => new THREE.ShaderMaterial({ uniforms, vertexShader: POST_VERT, fragmentShader, depthTest: false, depthWrite: false });
     this.matBlur = mat(BLUR_FRAG, this.blurU);
     this.matPost = mat(POST_FRAG, this.postU);
+    this.matMB = mat(MBLUR_FRAG, this.mbU);
+    this.matMB.defines = { MB_TAPS: MB.taps };
     const tri = new THREE.BufferGeometry();
     tri.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     this.postQuad = new THREE.Mesh(tri, this.matPost);
@@ -555,6 +630,9 @@ export class Gfx {
 
   _sizePost(w, h) {
     this.rtScene.setSize(w, h);
+    this.rtMB.setSize(w, h);
+    this.mbU.uMB.value.y = MB.maxLen * h;
+    this._mbFresh = true;
     // The glow chain has a fixed number of rows, so its cost and its look do
     // not depend on the output resolution.
     const gh = 135, gw = Math.max(2, Math.round((gh * w) / h));
@@ -589,8 +667,11 @@ export class Gfx {
     this.shared.uCam.value.y = (this.world.time * 7.3) % 64;
     if (!this.post) return;
     const r = this.renderer, B = this.blurU, g = this.rtGlow;
+    let src = this.rtScene.texture;
+    if (this._mbOn) { this._pass(this.matMB, this.rtMB); src = this.rtMB.texture; }
+    this.postU.tScene.value = src;
     B.uInvSize.value.set(1 / g.width, 1 / g.height);
-    B.tSrc.value = this.rtScene.texture;
+    B.tSrc.value = src;
     B.uStep.value.set(1 / g.width, 0, this.glowLod, 12);
     this._pass(this.matBlur, this.rtGlowA);
     B.tSrc.value = this.rtGlowA.texture;
@@ -599,6 +680,33 @@ export class Gfx {
     r.setRenderTarget(null);
     r.setViewport(0, 0, this.w, this.h);
     this._pass(this.matPost, null);
+  }
+
+  // Exposure blur for this frame: the matrix that carries a pixel back to the
+  // camera of one interval earlier, and whether anything moves far enough to
+  // be worth the pass. earlier: pose buffer of that moment (simulation time, so
+  // a frame looks the same whatever was drawn before it), or null.
+  _motion(earlier) {
+    if (!this.mblur || !earlier) return false;
+    const P = POSE, c = this.camNear, e = this.mbCam, [a, b] = this.mbM;
+    e.position.set(earlier[P.CAM], earlier[P.CAM + 1], earlier[P.CAM + 2]);
+    e.rotation.set(earlier[P.HPITCH], earlier[P.HYAW], earlier[P.HROLL], 'YXZ');
+    e.updateMatrixWorld(true);
+    a.copy(e.matrixWorld).invert().premultiply(c.projectionMatrix);            // world to the earlier clip space
+    b.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse).invert();     // this clip space to world
+    this.mbU.uReproj.value.multiplyMatrices(a, b);
+    // Largest path in the frame, pixels: the turning at the corners and the
+    // centre, plus the travel as seen on the nearest thing that takes it.
+    const m = this.mbU.uReproj.value, v = this.mbV;
+    let far = 0;
+    for (const [x, y] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, 0]]) {
+      v.set(x, y, 1, 1).applyMatrix4(m);
+      if (!(v.w > 1e-5)) return false;
+      far = Math.max(far, Math.hypot((v.x / v.w - x) * this.w, (v.y / v.w - y) * this.h) * 0.5);
+    }
+    const focal = (0.5 * this.h) / Math.tan((c.fov * Math.PI) / 360);
+    const travel = (e.position.distanceTo(c.position) / MB.reach[0]) * focal;
+    return (far + travel) * MB.shutter > 0.5;
   }
 
   _renderFarShadow() {
@@ -613,8 +721,9 @@ export class Gfx {
     this.shadows.farDone = true;
   }
 
-  // pose: interpolated pose buffer for this frame.
-  render(pose, dt) {
+  // pose: interpolated pose buffer for this frame. earlier: the same for the
+  // moment MB.interval before it in simulation time (exposure blur), if known.
+  render(pose, dt, earlier = null) {
     const P = POSE, r = this.renderer;
     r.info.reset();
     const cx = pose[P.CAM], cy = pose[P.CAM + 1], cz = pose[P.CAM + 2];
@@ -624,6 +733,7 @@ export class Gfx {
       c.updateMatrixWorld(true);
     }
     this.shared.uFade.value = 1 - pose[P.FADE];
+    this._mbOn = this.post && this._motion(earlier);
     this.terrain.update(r, pose[P.PELVIS], pose[P.PELVIS + 2]);
     for (const e of this.extras) e.update(pose, dt, this);
 
@@ -638,5 +748,6 @@ export class Gfx {
     r.clearDepth();
     r.render(this.sceneNear, this.camNear);
     this._develop(); // anything drawn into the scene belongs above this line
+    this._mbFresh = false;
   }
 }
