@@ -201,7 +201,7 @@ const FORMS = (() => {
   add(0.84, -8.0, 0.55, 0.2, 0.6, 8, 0.34, 1, 0.07, 1, 0.08);
   for (let z = -6.95; z > -35.5; ) {
     const a = rng.range(0.2, 0.5);
-    const h = rng() < 0.75 ? rng.range(0.24, 0.36) : rng.range(0.12, 0.2);
+    const h = rng() < 0.6 ? rng.range(0.24, 0.36) : rng.range(0.1, 0.19);
     const lee = rng.range(0.14, 0.22);
     const u = 0.5 + lee + rng.range(0, 0.2);
     if (Math.abs(z + 8.0) > 0.9) add(u, z, a, lee, rng.range(0.3, 0.62), rng.range(-24, 16), h, 1, rng.range(0.03, 0.07), 1, rng.range(0, 0.07));
@@ -209,7 +209,7 @@ const FORMS = (() => {
     // Behind the first rank, out on the shelf, only low swells: the shoulder is wind-polished.
     if (rng() < 0.5) add(u + rng.range(0.4, 0.8), z + rng.range(-0.3, 0.3), rng.range(0.3, 0.6), rng.range(0.2, 0.3), rng.range(0.3, 0.5), rng.range(-40, 35), rng.range(0.03, 0.08), 0.9, 0.1);
     else { rng(); rng(); rng(); rng(); rng(); rng(); rng(); }
-    z -= a * rng.range(1.3, 1.75) + (rng() < 0.16 ? rng.range(0.2, 0.5) : 0);
+    z -= a * rng.range(1.3, 1.75) + (rng() < 0.24 ? rng.range(0.3, 0.7) : 0);
   }
   // On the left the strip ends in rounded lumps and here and there a pillow;
   // beyond them the flank drops away into shade.
@@ -301,7 +301,7 @@ function crestBanks(x, z, au, side, lo) {
 // broken into plates a foot or two across, tilted and stepped, with open joints.
 function crestStrip(x, z, au) {
   const k = sstep(0.95, 0.6, au);
-  return k > 0 ? k * (0.045 * plates(x, z, 0.36, 11) + 0.02 * plates(x + 3.1, z - 7.7, 0.17, 13)) : 0;
+  return k > 0 ? k * (0.06 * plates(x, z, 0.36, 11) + 0.026 * plates(x + 3.1, z - 7.7, 0.17, 13)) : 0;
 }
 
 // Everything the wind has built on top of the cross-section.

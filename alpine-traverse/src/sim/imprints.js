@@ -495,6 +495,7 @@ export class ImprintField {
     // have done to the snow beside the route.
     this._churn(seed, halfWidth);
     this._relief(seed, halfWidth);
+    this._rw = null;
 
     // Loose fragments: few, of very mixed size, mostly along the margins.
     for (let z = zBeg; z > zEnd; z -= deco.range(0.02, 0.2)) {
@@ -783,6 +784,13 @@ export class ImprintField {
           worley(x / 0.17 + 9.5, z / 0.21 - 4.5, w3);
           const e = w3[1] - w3[0];
           r += pl * ((w3[2] - 0.5) * 0.03 * sstep(0, 0.1, e) - 0.008 * sstep(0.09, 0, e));
+        }
+        // Finer crust over it: scales a hand across, each a finger higher or
+        // lower than the next, so that every edge throws a line of shadow.
+        const cu = nb * sstep(-0.35, 0.15, p2 - 0.5 * p1);
+        if (cu > 0.02) {
+          worley(x / 0.095 - 2.5, z / 0.115 + 6.5, w3);
+          r += cu * (w3[2] - 0.5) * 0.03 * sstep(0, 0.12, w3[1] - w3[0]);
         }
         // Flutes down the steep faces of the drifts.
         const li = Math.min(NX.nx - 1, Math.max(0, Math.round((x - NX.x0) / NX.cell))) + lj;
