@@ -606,7 +606,7 @@ export class Gfx {
     this.postU = {
       ...this.shared,
       tScene: U(scene.texture), tDepth: U(scene.depthTexture), tGlow: U(this.rtGlow.texture),
-      uLens: U(new THREE.Vector4(1, 0, 200, 0.30)),      // tap spacing (px), tap lod, texture suppression (larger keeps more), edge enhancement
+      uLens: U(new THREE.Vector4(1, 0, 200, 0.12)),      // tap spacing (px), tap lod, texture suppression (larger keeps more), edge enhancement
       uGlow: U(new THREE.Vector4(0.05, 0.025, 0.025, 0.5)), // halation, wide glow, veiling flare, chroma softness
     };
     this.blurU = { tSrc: U(null), uInvSize: U(new THREE.Vector2()), uStep: U(new THREE.Vector4()) };
