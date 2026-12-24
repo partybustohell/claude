@@ -69,11 +69,19 @@ export function trackX(z) {
   return crestX(z) + 0.36 * Math.exp(-(((z - ROUTE.outcropZ) / 4.2) ** 2));
 }
 
+// The bank between the start ledge and the crest, as distances from the start: where the
+// slope eases in at the foot and out at the lip.
+const BT = globalThis.__T || {};
+const BANK = { slope: BT.bs ?? 0.84, foot0: BT.bf0 ?? 3.135, foot1: BT.bf1 ?? 3.535, lip1: BT.bl1 ?? 5.45 };
+BANK.lip0 = 2 * (0.5 * (BANK.foot0 + BANK.foot1) + 1.651 / BANK.slope) - BANK.lip1;
+
 // Height of the snow surface along the crest line.
 export function crestY(z) {
   const d = -z;
   let y = -0.03 * clamp(z, ROUTE.bankZ0, 40);
-  y += 0.635 * (sstepInt(2.4, 3.0, d) - sstepInt(5.0, 5.6, d)); // the short uphill step
+  // The short steep bank: level to its foot, then 1.65 m up at 40 degrees to a lip. The total
+  // rise is what it always was, so the crest beyond keeps its height.
+  y += BANK.slope * (sstepInt(BANK.foot0, BANK.foot1, d) - sstepInt(BANK.lip0, BANK.lip1, d));
   y += 0.2 * (sstepInt(5.5, 7.2, d) - sstepInt(18, 21, d)); // rising crest
   y -= 0.12 * (sstepInt(21.4, 23, d) - sstepInt(24.6, 26.6, d)); // stopping place
   y -= 0.3 * (sstepInt(28, 38, d) - sstepInt(75, 95, d)); // down to the col

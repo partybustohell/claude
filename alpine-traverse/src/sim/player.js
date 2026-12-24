@@ -33,7 +33,7 @@ const smooth = (t) => t * t * (3 - 2 * t);
 // down; it fades when the head is turned aside, because looking over a shoulder is done
 // with the neck, not the back.
 const TT = globalThis.__T || {};   // DEV-TUNE
-export const STOOP_FWD = TT.sfwd ?? -0.27, STOOP_DROP = TT.sdrop ?? 0.16;
+export const STOOP_FWD = TT.sfwd ?? -0.27, STOOP_DROP = TT.sdrop ?? 0.05;
 const ST_A = TT.sta ?? -58, ST_B = TT.stb ?? -76;
 export const stoopOf = (pitch, neckYaw = 0) => sstep(ST_A * DEG, ST_B * DEG, pitch) * sstep(75 * DEG, 35 * DEG, Math.abs(wrapPi(neckYaw)));
 const lerpAngle = (a, b, t) => a + wrapPi(b - a) * t;
@@ -49,12 +49,19 @@ const BOW_DOWN = TT.bdown ?? 0.30, BOW_FWD = TT.bfwd ?? 0, BOW_BACK = TT.bback ?
 const BOW_SHOULDER = TT.bsh ?? 0.10;    // m the reaching shoulder comes forward in a full bow
 const BOW_CLEAR = TT.bclear ?? 0.3;      // m the neck stays above the axe head
 const COMFORT = TT.comfort ?? 0.9;      // of full reach: beyond this the body moves rather than the arm
-const PLANT_DEPTH = TT.depth ?? 0.13;
-const FAR_A = TT.fara ?? -26, FAR_B = TT.farb ?? -34;
+const PLANT_DEPTH = TT.depth ?? 0.18;
+export const START_PITCH = TT.sp ?? -65;   // the reference script's first look key must match
+// Up a steep bank the climber takes high steps from one kicked print to the next: full
+// length, knees bent and low to the slope, each boot lifted high and round the standing leg,
+// set in slowly, with a breath between.
+const STEP_UP_MIN = TT.sumin ?? 0.36;
+const CLIMB_A = 0.6, CLIMB_B = 0.9;       // slope along the heading where that begins and is complete
+const CLIMB_DROP = TT.cdrop ?? 0, CLIMB_LEAN = TT.clean ?? 0.1, CLIMB_LIFT = TT.clift ?? 0.14, CLIMB_T = TT.ct ?? 0.2, CLIMB_REST = TT.crest ?? 0.18, SWING_OUT = TT.sout ?? 0.25;
+const FAR_A = TT.fara ?? -26, FAR_B = TT.farb ?? -34, PLANT_HIGH = TT.phigh ?? 0.3;
 const SETTLE_RATE = TT.settle ?? 2.2, PLANT_FAR_T = TT.pft ?? 0.42;
-const HOLD_NEAR = TT.hold ?? 0.82;      // of full reach: where the hand settles once the axe is in
+const HOLD_NEAR = TT.hold ?? 0.9;      // of full reach: where the hand settles once the axe is in
 // Spike targets as (right, forward) of the pelvis, tried in order.
-const START_PLANTS = TT.startP ?? [[0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
+const START_PLANTS = TT.startP ?? [[0.33, 0.60], [0.36, 0.56], [0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
 const FAR_PLANTS = TT.farP ?? [[0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.36, 0.56], [0.38, 0.48], [0.38, 0.40], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 const NEAR_PLANTS = [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 
@@ -81,7 +88,7 @@ export class Player {
 
     this.torsoYaw = 0;
     this.headYaw = -14 * DEG;
-    this.headPitch = -60 * DEG;
+    this.headPitch = START_PITCH * DEG;
     this.px = (a.x + b.x) / 2; this.pz = (a.z + b.z) / 2;
     this.py = (a.y + b.y) / 2 + BODY.pelvisH;
     this.pvx = 0; this.pvz = 0; this.pvy = 0;
@@ -91,7 +98,7 @@ export class Player {
     this.fade = this.startFade;
     this.crouch = 0;
     this.reachDrop = 0;
-    this.lunge = 0; this.bow = 0;
+    this.lunge = 0; this.bow = 0; this.climb = 0;
     this.tense = 0;
     this.bob = 0; this.bobV = 0;
     this.breath = 0; this.exertion = 0.15;
@@ -129,7 +136,7 @@ export class Player {
     const fx = -Math.sin(y), fz = -Math.cos(y), rx = Math.cos(y), rz = -Math.sin(y);
     // Forward lean: a little always, more when looking down or crouched.
     const look = clamp((-this.headPitch - 0.55) / 0.75, 0, 1);
-    this.lean = 0.05 + 0.27 * look + 0.45 * this.crouch + 0.6 * this.reachDrop;
+    this.lean = 0.05 + 0.27 * look + 0.45 * this.crouch + 0.6 * this.reachDrop + CLIMB_LEAN * this.climb;
     this.roll = clamp(this.reachDrop * 1.6, 0, 0.22) + this.sway * 0.0;
     const sp = Math.tan(this.lean), sr = Math.tan(this.roll);
     let ux = fx * sp + rx * sr, uy = 1, uz = fz * sp + rz * sr;
@@ -282,7 +289,7 @@ export class Player {
       if (T.rockAt(x, z) > 0.4) { this._rockHit = true; continue; }
       if (I.offset(x, z) < -0.07) continue; // inside the trench: no purchase for a cane
       const sy = I.surface(x, z), gy = sy - PLANT_DEPTH + BODY.axeLen;
-      if (gy > this.s0y + 0.05) continue;
+      if (gy > this.s0y + (C[i][1] > 0.5 ? PLANT_HIGH : 0.05)) continue;   // up a bank the far plant goes in above the shoulder
       tip[0] = x; tip[1] = sy - PLANT_DEPTH; tip[2] = z;
       // Within reach as the body stands, or as it could come to it.
       for (let k = 0; k < 4 && !res; k++) {
@@ -409,7 +416,8 @@ export class Player {
       const gr = T.gradient(U.x, U.z, 0.25);
       const sd = gr[0] * dirx + gr[1] * dirz;
       let L = realign ? 0 : fwdness > 0.5 ? 0.42 : fwdness < -0.5 ? 0.26 : 0.23;
-      L *= clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1);
+      const steep = realign ? 0 : sstep(CLIMB_A, CLIMB_B, sd);
+      L *= lerp(clamp(1 - 0.5 * Math.max(0, sd) - 0.25 * Math.max(0, -sd), 0.72, 1), 1, steep);
       let tx = U.x + dirx * L + R[0] * side * 0.13, tz = U.z + dirz * L + R[1] * side * 0.13;
       const lat = (tx - U.x) * R[0] + (tz - U.z) * R[1];
       if (side * lat < 0.09) { const fix = side * 0.09 - lat; tx += R[0] * fix; tz += R[1] * fix; }
@@ -443,6 +451,7 @@ export class Player {
           const ux = p.x - U.x, uz = p.z - U.z;
           if (ux * ux + uz * uz < 0.0289) return false;
           if ((ux * R[0] + uz * R[1]) * side < 0.03) return false;
+          if (steep > 0.5 && ux * dirx + uz * dirz < STEP_UP_MIN) return false;   // a full step up, not the next print
           return (p.x - foot.x) * dirx + (p.z - foot.z) * dirz > 0.05;
         });
       }
@@ -463,7 +472,7 @@ export class Player {
       }
       const rise = yT - U.y;
       const rockT = T.rockAt(tx, tz);
-      if (rise > 0.52 || rise < -1.2 || (rockT > 0.5 && rise > 0.34)) continue;
+      if (rise > 0.62 || rise < -1.2 || (rockT > 0.5 && rise > 0.34)) continue;
 
       // Arm reach with the axe planted: pause until the player lifts it.
       if (!realign && (this.axe.state === 'planted' || this.axe.state === 'planting')) {
@@ -490,9 +499,11 @@ export class Player {
         const sy = I.surface(lerp(from.x, tx, q), lerp(from.z, tz, q)) - lerp(from.y, yT, q);
         if (sy > maxS) maxS = sy;
       }
-      g.lift = clamp(Math.max(0.07, maxS + 0.06), 0.07, 0.42);
+      g.steep = steep;
+      g.lift = clamp(Math.max(0.07, maxS + 0.06) + CLIMB_LIFT * steep, 0.07, 0.42);
+      g.out = SWING_OUT * g.lift * side;
       g.phase = 'swing'; g.foot = s; g.t = 0;
-      g.dur = (0.5 + 0.1 * rng() + 0.06 * clamp(sd, 0, 1) + 0.2 * clamp(g.lift - 0.12, 0, 0.3)) * (realign ? 0.75 : 1);
+      g.dur = (0.5 + 0.1 * rng() + 0.06 * clamp(sd, 0, 1) + 0.2 * clamp(g.lift - 0.12, 0, 0.3) + CLIMB_T * steep) * (realign ? 0.75 : 1);
       g.from = from;
       g.to = { x: tx, y: yT, z: tz, yaw: yawT, pitch, roll };
       g.print = print; g.comp = comp; g.realign = realign; g.rock = rockT;
@@ -519,7 +530,7 @@ export class Player {
     this.exertion = Math.min(1, this.exertion + 0.035 + 0.1 * Math.max(0, to.y - g.from.y));
     g.last = s; g.phase = 'settle'; g.t = 0;
     g.settleDur = 0.15 + 0.1 * rng();
-    g.pause = rng() < 0.22 ? 0.1 + 0.22 * rng() : 0.015 + 0.07 * rng();
+    g.pause = (rng() < 0.22 ? 0.1 + 0.22 * rng() : 0.015 + 0.07 * rng()) + CLIMB_REST * (g.steep || 0);
 
     // Purchase: compacted prints hold; an uncompacted step on the steep lip slides.
     if (!g.print && g.comp < 0.5 && !onRock && !g.realign) {
@@ -656,8 +667,9 @@ export class Player {
       g.t += dt / g.dur;
       const t = clamp(g.t, 0, 1), e = smooth(t);
       const f = this.feet[g.foot], a = g.from, b = g.to;
-      f.x = lerp(a.x, b.x, e); f.z = lerp(a.z, b.z, e);
-      f.y = lerp(a.y, b.y, e) + g.lift * Math.pow(Math.sin(Math.PI * t), 0.9);
+      const arc = Math.sin(Math.PI * t), out = g.out * arc * arc;
+      f.x = lerp(a.x, b.x, e) + this.R[0] * out; f.z = lerp(a.z, b.z, e) + this.R[1] * out;
+      f.y = lerp(a.y, b.y, e) + g.lift * Math.pow(arc, 0.9);
       f.yaw = lerpAngle(a.yaw, b.yaw, e);
       // Heel leaves first; toe comes up before the boot is set down flat.
       f.pitch = lerp(a.pitch, b.pitch, e) - 0.34 * Math.sin(Math.PI * clamp(t * 1.7, 0, 1)) * (1 - t) + 0.1 * Math.sin(Math.PI * clamp((t - 0.45) * 1.8, 0, 1));
@@ -668,7 +680,7 @@ export class Player {
       if (g.phase === 'settle') { g.t += dt; if (g.t >= g.settleDur) g.phase = 'stand'; }
       if (g.phase === 'stand') {
         if (g.pause > 0) g.pause -= dt;
-        else if (moving && g.cool <= 0) {
+        else if (moving && g.cool <= 0 && !(this.axe.state === 'planting' && this.axe.dur > 0.3)) {   // no step while reaching out to place the axe
           const F = this.F, R = this.R;
           let dx = F[0] * inp.fwd + R[0] * inp.strafe, dz = F[1] * inp.fwd + R[1] * inp.strafe;
           const dl = Math.hypot(dx, dz);
@@ -713,7 +725,9 @@ export class Player {
       const o = this._o || (this._o = { x: 0, v: 0 });
       o.x = this.px; o.v = this.pvx; springStep(o, 'x', 'v', tx, 7.5, 1.0, dt); this.px = o.x; this.pvx = o.v;
       o.x = this.pz; o.v = this.pvz; springStep(o, 'x', 'v', tz, 7.5, 1.0, dt); this.pz = o.x; this.pvz = o.v;
-      const hy = ty + BODY.pelvisH - 0.16 * spread * spread - this.reachDrop * 0.75 - this.crouch * 0.42;
+      const gp = this.w.terrain.gradient(this.px, this.pz, 0.3);
+      this.climb += (sstep(CLIMB_A, CLIMB_B, gp[0] * this.F[0] + gp[1] * this.F[1]) - this.climb) * (1 - Math.exp(-3 * dt));
+      const hy = ty + BODY.pelvisH - 0.16 * spread * spread - this.reachDrop * 0.75 - this.crouch * 0.42 - CLIMB_DROP * this.climb;
       o.x = this.py; o.v = this.pvy; springStep(o, 'x', 'v', hy, 9, 0.9, dt); this.py = o.x; this.pvy = o.v;
       this.startY = ty;
     } else {
