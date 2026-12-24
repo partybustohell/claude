@@ -1498,89 +1498,274 @@ export function buildBoot(side = 1) {
 }
 
 // ══════════════════════════════════════════════════════════════ LIMB ════
-// Closed tapered capsule along +Y: radius r0 at the origin, r1 at (0, length, 0), hemispherical
-// caps beyond both ends. opts: { wrinkle (m), band: { from, to, color }, radialSegments,
-// lengthSegments }.
+// Clothed limb along +Y: radius r0 at the origin, r1 at (0, length, 0), closed beyond both ends.
+// Local +X is the side the rig rolls toward the climber's right, +Z is the top of a forearm
+// held forward and the front of a hanging upper arm, thigh or shin.
+//
+// With `wrinkle` (fold amplitude, m) the limb is modelled as a garment rather than a capsule:
+//   · compression folds crowd toward the joint ends, long drape folds wind between them,
+//   · bright limbs are a padded shell jacket: a colour-blocked panel over the top / outer side
+//     with stitched seams, and (when `band` reaches the far end) a gathered sleeve that steps
+//     down to a snug cuff with a tab and a dark opening where the glove goes in,
+//   · dark limbs are softshell trousers: tighter folds, side seams.
+// opts (all optional):
+//   wrinkle         fold amplitude in metres; 0 = plain capsule
+//   band            { from, to, color } along 0..1. On a shell sleeve with to > 0.85 this is the
+//                   cuff (its colour also names the top panel); otherwise a plain colour band
+//   kind            'shell' | 'softshell' (default: from the brightness of the colour)
+//   panel           false | { color, top, under } (degrees around the limb, 90 = +Z)
+//   cuff            false to keep a plain band;  cuffColor
+//   mirror          true for the left-hand copy (the panel then sits on -X)
+//   seed            fold pattern (default: differs for each limb built)
+//   radialSegments, lengthSegments
+// Besides position / normal / color / pbr the geometry carries
+//   fab = (weave u, weave v, cloth class: 1 shell · 0.5 softshell or knit, exposure 1..0 in creases)
+// which the prop shader uses for the weave, the fabric sheen and the shading of folds.
+const WEAVE_PITCH = 0.0045;          // one ripstop square, metres
+let limbSerial = 0;
 export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
-  const wr = opts.wrinkle || 0, band = opts.band || null;
-  const NR = opts.radialSegments || (wr ? 28 : 16);
-  const NL = opts.lengthSegments || (wr ? clamp(Math.round(length / 0.008), 12, 56) : 10);
-  const NC = 5;
-  const seed = (length * 131.7 + r0 * 977.3 + r1 * 311.9) % 17;
-  const disp = (th, s) => {
-    if (!wr || s <= 0 || s >= 1) return 0;
-    const y = s * length, c = Math.cos(th), sn = Math.sin(th);
-    const a = vnoise(c * 0.9 + 5 + seed, y / 0.034, sn * 0.9 + 2);
-    const b = vnoise(c * 1.7 + 1 + seed, y / 0.015 + th * 0.6, sn * 1.7 + 7);
-    const w = (1 - Math.abs(2 * a - 1)) * 1.5 - 0.75 + (b - 0.5) * 0.7;
-    return wr * w * sstep(0, 0.07, s) * sstep(1, 0.93, s);
-  };
-  const P = (th, s) => {
-    let y, r;
-    if (s < 0) { const a = -s * Math.PI / 2; y = -r0 * Math.sin(a); r = r0 * Math.cos(a); }
-    else if (s > 1) { const a = (s - 1) * Math.PI / 2; y = length + r1 * Math.sin(a); r = r1 * Math.cos(a); }
-    else { y = s * length; r = mix(r0, r1, s) + disp(th, s); }
-    return [r * Math.cos(th), y, r * Math.sin(th)];
-  };
-  // rows: [s, colour sample s]
-  const rows = [];
-  for (let i = 0; i < NC; i++) rows.push([-1 + i / NC, 0]);
-  const body = [];
-  for (let j = 0; j <= NL; j++) body.push([j / NL, j / NL]);
-  if (band) {
-    for (const e of [band.from, band.to]) {
-      if (e <= 0 || e >= 1) continue;
-      for (let q = body.length - 1; q >= 0; q--) if (Math.abs(body[q][0] - e) < 0.35 / NL) body.splice(q, 1);
-      body.push([e, e - 1e-4], [e, e + 1e-4]);
-    }
-    body.sort((p, q) => (p[0] - q[0]) || (p[1] - q[1]));
+  const L = length, wr = opts.wrinkle || 0, band = opts.band || null, TAU = 2 * Math.PI;
+  const lum = 0.2126 * colorLinear[0] + 0.7152 * colorLinear[1] + 0.0722 * colorLinear[2];
+  const shell = (opts.kind || (lum < 0.08 ? 'softshell' : 'shell')) === 'shell';
+  const cuffOn = !!(wr && shell && band && band.to > 0.85 && opts.cuff !== false);
+  const sC = cuffOn ? Math.max(band.from, 1 - 0.048 / L) : 9, HEM = 0.009, sTop = cuffOn ? 1 + HEM / L : 1;
+  const rm = (r0 + r1) / 2;
+  const seed = ((L * 131.7 + r0 * 977.3 + r1 * 311.9) % 17) + (opts.seed !== undefined ? opts.seed : (limbSerial++) * 5.3);
+  const NR = opts.radialSegments || (wr ? (shell ? 96 : 72) : 16);
+  const NL = opts.lengthSegments || (wr ? clamp(Math.round(L / (shell ? 0.003 : 0.004)), 12, 160) : 10);
+  const NC = wr ? 7 : 5;
+  const NU = Math.max(8, Math.round(TAU * rm / WEAVE_PITCH));
+
+  // ── colours ──
+  const pan = (!wr || !shell || opts.panel === false) ? null : (opts.panel || {});
+  const panelCol = pan && (pan.color || (band ? band.color : [colorLinear[0] * 0.47, colorLinear[1] * 0.31, colorLinear[2] * 0.5]));
+  const bandCol = band ? band.color : colorLinear;
+  const cuffCol = opts.cuffColor || [bandCol[0] * 0.30, bandCol[1] * 0.52, bandCol[2] * 1.25];
+  const tabCol = [cuffCol[0] * 0.5, cuffCol[1] * 0.55, cuffCol[2] * 0.6];
+  const DARK = [0.008, 0.007, 0.007];
+
+  // ── columns: start on a seam so the weave wraps there ──
+  const topA = (pan && pan.top !== undefined ? pan.top : 80) * DEG, underA = (pan && pan.under !== undefined ? pan.under : -75) * DEG;
+  const phi0 = pan ? underA : 0;
+  const iA = pan ? Math.round((topA - underA) / TAU * NR) : (wr ? NR >> 1 : -1);     // second seam
+  const seamCol = (i) => wr > 0 && (i % NR === 0 || i === iA);
+  const cols = [], eps = 0.0019 / rm;
+  for (let i = 0; i <= NR; i++) {
+    const phi = phi0 + TAU * i / NR, u = NU * i / NR, du = NU * eps / TAU;
+    if (!seamCol(i)) { cols.push({ phi, u, panel: !!pan && i < iA, seam: 0 }); continue; }
+    const lo = !!pan && (i === iA), hi = !!pan && (i % NR === 0);     // colour on the lower / higher side
+    if (i > 0) cols.push({ phi: phi - eps, u: u - du, panel: lo, seam: 1 }, { phi, u, panel: lo, seam: 2 });
+    if (i < NR) cols.push({ phi, u, panel: hi, seam: 2 }, { phi: phi + eps, u: u + du, panel: hi, seam: 1 });
   }
-  rows.push(...body);
-  for (let i = 1; i <= NC; i++) rows.push([1 + i / NC, 1]);
-  const nRows = rows.length, nv = nRows * (NR + 1);
-  const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Float32Array(nv * 3), pbr = new Float32Array(nv * 2);
-  const idx = [];
-  const es = 1e-3, et = 1e-3;
-  for (let j = 0; j < nRows; j++) {
-    const [s, sc] = rows[j];
-    const inBand = band && sc > band.from && sc < band.to;
-    const base = inBand ? band.color : colorLinear;
-    for (let i = 0; i <= NR; i++) {
-      const th = 2 * Math.PI * (i % NR) / NR, o = j * (NR + 1) + i, p = P(th, s);
-      pos[o * 3] = p[0]; pos[o * 3 + 1] = p[1]; pos[o * 3 + 2] = p[2];
-      let n;
-      if (s <= -1 + 1e-9) n = [0, -1, 0];
-      else if (s >= 2 - 1e-9) n = [0, 1, 0];
-      else {
-        const a = P(th, Math.max(-1, s - es)), b = P(th, Math.min(2, s + es)), c = P(th - et, s), d = P(th + et, s);
-        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - c[0], vy = d[1] - c[1], vz = d[2] - c[2];
-        n = norm3([uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]);
+  const nCols = cols.length;
+  // the sleeve twists a little toward the cuff, carrying the seam across the top of the forearm
+  const twist = (s) => (cuffOn ? 42 * DEG * sstep(0.05, 0.95, s) : 0);
+
+  // ── fold field ──
+  let cph = 1, sph = 0;                 // cos / sin of the column being evaluated
+  const nz = (y, fa, fy, o) => vnoise(cph * fa + o + seed, y * fy + o * 0.37, sph * fa + o * 1.7);
+  const nEnds = cuffOn ? 1 : 2;       // ends that are joints: the start, and the far end unless it is a cuff
+  const lam1 = shell ? 0.034 : 0.028, A1 = wr * (shell ? 1.3 : 1.5), A2 = wr * (shell ? 1.3 : 1.1);
+  const k2 = shell ? 4 : 3, tw2 = (seed % 2 < 1 ? 1 : -1) / (shell ? 0.21 : 0.3);
+  const ng = Math.max(6, Math.round(TAU * rm / 0.027));
+  const o = { r: 0, vis: 1, tab: 0, dy: 0 };
+  // fold profiles: cloth does not stretch, so folds are flat faces meeting in creases, not pillows
+  const shingle = (q) => { const t = q - Math.floor(q); return (t < 0.3 ? t / 0.3 : (1 - t) / 0.7) - 0.5; };
+  const pipe = (q) => { const d = q - Math.round(q); return Math.exp(-((d / 0.16) ** 2)) - 0.28; };
+  const folds = (phi, y) => {
+    let f = 0, wMax = 0;
+    for (let e = 0; e < nEnds; e++) {
+      // two crossing families of compression folds, each alive over part of the circumference
+      const dj = e ? L - y : y, wj = Math.exp(-((dj / ((shell ? 0.45 : 0.28) * L)) ** 2));
+      const warp = (nz(y, 0.9, 16, 3 + e * 11) - 0.5) * 2.6;
+      for (let fam = 0; fam < 2; fam++) {
+        const q = dj / (lam1 * (fam ? 1.27 : 1)) + (fam ? -1 : 1) * phi / TAU + warp + fam * 0.37;
+        const gate = sstep(0.32, 0.62, nz(y, 1.5, 11, 21 + e * 5 + fam * 13));
+        f += A1 * shingle(q) * wj * gate * (fam ? 0.7 : 1);
       }
-      nrm[o * 3] = n[0]; nrm[o * 3 + 1] = n[1]; nrm[o * 3 + 2] = n[2];
-      const w = wr ? disp(th, clamp(s, 0, 1)) / wr : 0;
-      const fine = wr ? (vnoise(p[0] * 300, p[1] * 300, p[2] * 300) - 0.5) * 0.08 : 0;
-      const k = 1 + w * 0.16 + fine;
-      col[o * 3] = base[0] * k; col[o * 3 + 1] = base[1] * k; col[o * 3 + 2] = base[2] * k;
-      pbr[o * 2] = rough; pbr[o * 2 + 1] = 0;
+      wMax = Math.max(wMax, wj);
+    }
+    // long pipe folds winding round the limb where the cloth hangs slack
+    const q2 = k2 * phi / TAU + y * tw2 + (nz(y, 0.7, 6, 31) - 0.5) * 2.4;
+    f += A2 * pipe(q2) * (1 - 0.5 * wMax) * sstep(0.2, 0.5, nz(y, 1.2, 9, 41));
+    // a few sharp pinched creases
+    const rdg = 1 - Math.abs(2 * nz(y, 2.1, 19, 61) - 1);
+    f += wr * 0.3 * Math.pow(rdg, 6);
+    return f;
+  };
+  // Surface point of the garment between the ends. side: which face of a doubled ring.
+  const shape = (phi, s, side, seam) => {
+    const y = s * L, base = mix(r0, r1, clamp(s, 0, 1));
+    cph = Math.cos(phi); sph = Math.sin(phi);
+    o.tab = 0; o.dy = 0;
+    if (!wr) { o.r = base; o.vis = 1; return; }
+    // the cuff seam wanders a little round the wrist
+    if (cuffOn) o.dy = 0.005 * (nz(0, 1.6, 0, 71) - 0.5) * Math.exp(-(((s - sC) * L / 0.014) ** 2));
+    if (s > sC || (s === sC && side > 0)) {
+      // cuff band: snug, nearly smooth, with the closing tab on top
+      const t = (s - sC) * L, th = phi + twist(s);
+      let dth = (th - 112 * DEG) % TAU; if (dth > Math.PI) dth -= TAU; if (dth < -Math.PI) dth += TAU;
+      const bl = (Math.min(band.to, 1) - sC) * L;
+      const tab = sstep(0.030, 0.026, Math.abs(dth) * base) * sstep(0.22 * bl, 0.22 * bl + 0.003, t) * sstep(0.80 * bl + 0.003, 0.80 * bl, t);
+      o.tab = tab;
+      o.r = base - 0.001 + tab * 0.0014 + (0.0006 * Math.cos(phi * ng * 2 + 3 * nz(y, 1.3, 30, 81)) + 0.0012 * (nz(y, 1.1, 40, 91) - 0.5)) * (1 - tab);
+      o.vis = 1 - 0.75 * Math.exp(-t / 0.004) - 0.25 * sstep(0.004, 0, (sTop - s) * L);
+      return;
+    }
+    let f = folds(phi, y);
+    let r = base + (shell ? 0.001 : 0.0005);
+    r += wr * (shell ? 1.5 : 0.5) * (vnoise(cph * 0.9 + seed, y * 7, sph * 0.9 + 4) + 0.5 * vnoise(cph * 1.9 + seed, y * 15, sph * 1.9 + 9) - 0.75) * 1.3;
+    r += (shell ? 0.005 : 0.002) * Math.pow(Math.max(0, -Math.sin(phi)), 1.5) * Math.pow(Math.sin(Math.PI * clamp(s, 0, 1)), 0.7);   // slack hangs on the -Z side
+    let vis = 1;
+    for (let e = 0; e < nEnds; e++) {
+      const dj = e ? L - y : y;
+      // fabric bunches over the joint at the far end; the start of a limb tucks in a little, so that
+      // where two limbs meet (start of one on the end of the other) the lower one emerges cleanly
+      r += e ? (shell ? 0.004 : 0.003) * Math.exp(-((dj / 0.06) ** 2)) : -0.002 * Math.exp(-((dj / 0.035) ** 2));
+      vis -= 0.3 * Math.exp(-((dj / 0.012) ** 2));
+    }
+    if (cuffOn) {
+      const ys = (sC - s) * L;                                               // distance before the cuff seam
+      f *= 0.3 + 0.7 * sstep(0, 0.05, ys);
+      r += 0.0045 * Math.exp(-(((ys - 0.028) / 0.021) ** 2));                 // billow above the cuff
+      const g = Math.cos(phi * ng + 2.6 * nz(y, 0.9, 5, 51)) * Math.exp(-ys / 0.03);
+      f += 0.0023 * (g - 0.15);                                              // gathers
+      if (s === sC) { o.r = base - 0.001 + 0.0008; o.vis = 0.15; return; }   // stitched down onto the cuff
+      vis -= 0.5 * Math.exp(-ys / 0.004);
+    }
+    if (seam === 2) { f -= 0.0011; vis -= 0.4; } else if (seam === 1) { f += 0.0003; vis -= 0.1; }
+    o.r = r + f;
+    o.vis = clamp(vis - clamp(-f / (wr * 0.8), 0, 1) * 0.7, 0, 1);
+  };
+
+  // ── rows ──
+  // kinds: 0 start dome (a = angle from the equator) · 1 garment · 2 end dome · 3 cuff lip / opening
+  const rows = [];
+  for (let i = NC; i >= 1; i--) rows.push({ kind: 0, a: (i / NC) * Math.PI / 2 });
+  const body = [];
+  const nB = Math.round(NL * sTop);
+  for (let j = 0; j <= nB; j++) body.push({ kind: 1, s: Math.min(sTop * j / nB, sTop), side: 0 });
+  const breaks = [];
+  if (cuffOn) breaks.push(sC); else if (band) for (const e of [band.from, band.to]) if (e > 0 && e < 1) breaks.push(e);
+  for (const e of breaks) {
+    for (let q = body.length - 1; q >= 0; q--) if (Math.abs(body[q].s - e) < (cuffOn ? 0.7 : 0.35) / NL) body.splice(q, 1);
+    body.push({ kind: 1, s: e, side: -1 }, { kind: 1, s: e, side: 1 });
+    if (cuffOn) body.push({ kind: 1, s: e - 0.0016 / L, side: 0 }, { kind: 1, s: e + 0.0016 / L, side: 0 });
+  }
+  body.sort((p, q) => (p.s - q.s) || (p.side - q.side));
+  rows.push(...body);
+  if (cuffOn) {
+    const rc = r1 - 0.001, yT = L + HEM;
+    rows.push({ kind: 3, y: yT + 0.0012, r: rc - 0.0012, vis: 0.45, dark: 0.3 }, { kind: 3, y: yT + 0.0012, r: rc - 0.0035, vis: 0.1, dark: 1 },
+      { kind: 3, y: yT - 0.009, r: rc - 0.006, vis: 0, dark: 1 }, { kind: 3, y: yT - 0.012, r: 0, vis: 0, dark: 1 });
+  } else for (let i = 1; i <= NC; i++) rows.push({ kind: 2, a: (i / NC) * Math.PI / 2 });
+  const nRows = rows.length, nv = nRows * nCols;
+
+  // ── vertices ──
+  const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), col = new Float32Array(nv * 3), pbr = new Float32Array(nv * 2);
+  const fab = new Float32Array(nv * 4), idxAll = new Uint32Array((nRows - 1) * (nCols - 1) * 6);
+  let ni = 0;
+  for (let j = 0; j < nRows; j++) {
+    const row = rows[j];
+    for (let i = 0; i < nCols; i++) {
+      const c = cols[i], k = j * nCols + i;
+      let r, y, th = c.phi, vis = 1, cls = shell ? 1 : 0.5, base = colorLinear, rg = rough, shade = 1;
+      if (row.kind === 1) {
+        const s = row.s;
+        shape(c.phi, s, row.side, c.seam);
+        r = o.r; y = s * L + o.dy; vis = o.vis; th += twist(s);
+        const cs = s + row.side * 1e-4;
+        if (cuffOn && cs > sC) {
+          base = cuffCol; cls = 0.5; rg = Math.min(1, rough + 0.08);
+          if (o.tab > 0) { base = [mix(cuffCol[0], tabCol[0], o.tab), mix(cuffCol[1], tabCol[1], o.tab), mix(cuffCol[2], tabCol[2], o.tab)]; }
+        } else if (band && !cuffOn && cs > band.from && cs < band.to) base = band.color;
+        else if (c.panel) base = panelCol;
+      } else if (row.kind === 3) {
+        r = row.r; y = row.y; vis = row.vis; th += twist(1); cls = 0.5;
+        base = [mix(cuffCol[0], DARK[0], row.dark), mix(cuffCol[1], DARK[1], row.dark), mix(cuffCol[2], DARK[2], row.dark)];
+      } else {
+        // end dome: the relief of the garment runs on over it (as if the limb continued) and dies at the pole
+        const a = row.a, ca = Math.cos(a), far = row.kind === 2, rr = far ? r1 : r0;
+        shape(c.phi, far ? 1 + rr * a / L : -rr * a / L, 0, c.seam);
+        // the far dome is the taut cap over the joint, a touch proud; the start dome hides inside it
+        const sc = 1 + (far ? 0.0025 : -0.002) / rr * sstep(0, 0.6, a);
+        r = (rr + (o.r - rr) * ca * ca) * ca * sc; y = far ? L + rr * Math.sin(a) * sc : -rr * Math.sin(a) * sc;
+        vis = o.vis * (1 - 0.5 * Math.sin(a)); th += twist(far ? 1 : 0);
+        if (c.panel) base = panelCol;
+        if (band && !cuffOn && far && band.to >= 1) base = band.color;
+      }
+      pos[k * 3] = r * Math.cos(th); pos[k * 3 + 1] = y; pos[k * 3 + 2] = r * Math.sin(th);
+      if (wr) shade = 1 + (vnoise(pos[k * 3] * 38 + seed, y * 38, pos[k * 3 + 2] * 38) - 0.5) * 0.12;
+      col[k * 3] = base[0] * shade; col[k * 3 + 1] = base[1] * shade; col[k * 3 + 2] = base[2] * shade;
+      // roughness; the metal slot of a garment carries "on a seam" as a negative value (1 on the
+      // seam line, half that 2 mm away) for the stitching in the prop shader
+      pbr[k * 2] = rg; pbr[k * 2 + 1] = wr && cls === (shell ? 1 : 0.5) && row.kind !== 3 ? -0.5 * c.seam : 0;
+      // weave coordinates follow the surface: over the end domes v runs on along the arc
+      const vv = row.kind === 0 ? -r0 * row.a : row.kind === 2 ? L + r1 * row.a : y;
+      fab[k * 4] = c.u; fab[k * 4 + 1] = vv / WEAVE_PITCH; fab[k * 4 + 2] = cls; fab[k * 4 + 3] = vis;
     }
   }
+  // normals from the neighbouring rings and columns (doubled ones give a crease)
+  for (let j = 0; j < nRows; j++) {
+    const ja = Math.max(j - 1, 0) * nCols, jb = Math.min(j + 1, nRows - 1) * nCols;
+    for (let i = 0; i < nCols; i++) {
+      const k = j * nCols + i;
+      // around: the first and last column are the same line of the surface
+      let il = i - 1, ir = i + 1;
+      if (il < 0) il = cols[0].seam ? 0 : nCols - 2;
+      if (ir >= nCols) ir = cols[0].seam ? nCols - 1 : 1;
+      const a3 = (ja + i) * 3, b3 = (jb + i) * 3, l3 = (j * nCols + il) * 3, r3 = (j * nCols + ir) * 3;
+      const ux = pos[b3] - pos[a3], uy = pos[b3 + 1] - pos[a3 + 1], uz = pos[b3 + 2] - pos[a3 + 2];
+      const vx = pos[r3] - pos[l3], vy = pos[r3 + 1] - pos[l3 + 1], vz = pos[r3 + 2] - pos[l3 + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nzz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nzz);
+      if (l < 1e-12) { nx = 0; ny = j < nRows / 2 ? -1 : 1; nzz = 0; } else { nx /= l; ny /= l; nzz /= l; }
+      nrm[k * 3] = nx; nrm[k * 3 + 1] = ny; nrm[k * 3 + 2] = nzz;
+    }
+  }
+  const rad = new Float32Array(nv);
+  for (let k = 0; k < nv; k++) rad[k] = Math.hypot(pos[k * 3], pos[k * 3 + 2]);
   for (let j = 0; j < nRows - 1; j++) {
-    if (rows[j][0] === rows[j + 1][0]) continue;          // doubled band ring: no surface between
-    for (let i = 0; i < NR; i++) {
-      const a = j * (NR + 1) + i, b = a + 1, c = a + NR + 1, d = c + 1;
-      if (j > 0) idx.push(a, c, b);
-      if (j < nRows - 2) idx.push(b, c, d);
+    const ra = rows[j], rb = rows[j + 1];
+    if (ra.kind === 1 && rb.kind === 1 && ra.s === rb.s && !cuffOn) continue;        // doubled colour ring: no surface between
+    for (let i = 0; i < nCols - 1; i++) {
+      if (cols[i].phi === cols[i + 1].phi) continue;                                   // doubled seam column
+      const a = j * nCols + i, b = a + 1, c = a + nCols, d = c + 1;
+      // split each quad along the diagonal that lies closer to the surface, so that a crease
+      // crossing the grid at an angle keeps a clean edge instead of a sawtooth
+      if (Math.abs(rad[a] - rad[d]) < Math.abs(rad[b] - rad[c])) {
+        idxAll[ni++] = a; idxAll[ni++] = c; idxAll[ni++] = d; idxAll[ni++] = a; idxAll[ni++] = d; idxAll[ni++] = b;
+      } else {
+        idxAll[ni++] = a; idxAll[ni++] = c; idxAll[ni++] = b; idxAll[ni++] = b; idxAll[ni++] = c; idxAll[ni++] = d;
+      }
     }
   }
-  // outward check on one body vertex (normal is derivative-based, so make sure it points out)
-  const probe = (NC + 1) * (NR + 1);
-  if (nrm[probe * 3] * pos[probe * 3] + nrm[probe * 3 + 2] * pos[probe * 3 + 2] < 0) for (let i = 0; i < nrm.length; i++) nrm[i] = -nrm[i];
-  nrm[1] = -1;
-  return combineParts([{ pos, nrm, col, pbr, idx }]);
+  const idx = idxAll.subarray(0, ni);
+  if (opts.mirror) {
+    for (let k = 0; k < nv; k++) { pos[k * 3] = -pos[k * 3]; nrm[k * 3] = -nrm[k * 3]; }
+    for (let t = 0; t < idx.length; t += 3) { const q = idx[t + 1]; idx[t + 1] = idx[t + 2]; idx[t + 2] = q; }
+  }
+  const g = combineParts([{ pos, nrm, col, pbr, idx }]);
+  g.setAttribute('fab', new THREE.BufferAttribute(fab, 4));
+  return g;
 }
 
 // ═════════════════════════════════════════════════════ TORSO & HEAD ════
-const JACKET = [0.85, 0.22, 0.03];
+const JACKET = [0.66, 0.175, 0.035];
+// Cloth attribute for an SDF-meshed garment: weave coordinates wrapped round the Y axis (the
+// wrap line runs down the back), cloth class from the painted colour, fully exposed.
+function clothAttr(g, radius, cls) {
+  const p = g.attributes.position.array, c = g.attributes.color.array, n = p.length / 3, fab = new Float32Array(n * 4);
+  const nu = Math.round(2 * Math.PI * radius / WEAVE_PITCH);
+  for (let i = 0; i < n; i++) {
+    fab[i * 4] = (Math.atan2(p[i * 3], -p[i * 3 + 2]) / (2 * Math.PI) + 0.5) * nu;
+    fab[i * 4 + 1] = p[i * 3 + 1] / WEAVE_PITCH;
+    fab[i * 4 + 2] = cls(c[i * 3], c[i * 3 + 1], c[i * 3 + 2]);
+    fab[i * 4 + 3] = 1;
+  }
+  g.setAttribute('fab', new THREE.BufferAttribute(fab, 4));
+  return g;
+}
 // Torso frame: origin at the pelvis centre, +Y up, neck base at y = 0.56, front → −Z.
 export function buildTorso() {
   const shoulders = makeRC([-0.148, 0.468, 0.005], [0.148, 0.468, 0.005], 0.042, 0.042);
@@ -1618,7 +1803,9 @@ export function buildTorso() {
     dark(sstep(0.012, 0.007, Math.abs(x)) * sstep(0.0, -0.04, z) * sstep(0.09, 0.1, y) * 0.8, [0.2, 0.05, 0.01], 0.5); // zip
     o[0] = r; o[1] = g; o[2] = b; o[3] = rough; o[4] = 0;
   };
-  return combineParts([meshSDF(sdf, [-0.21, -0.13, -0.15], [0.21, 0.57, 0.24], 0.011, paint)]);
+  // shell jacket where it is painted orange; pack, harness and trousers are matte woven cloth
+  return clothAttr(combineParts([meshSDF(sdf, [-0.21, -0.13, -0.15], [0.21, 0.57, 0.24], 0.011, paint)]), 0.16,
+    (r, g, b) => (r > 0.2 && r > 3 * b ? 1 : 0.5));
 }
 
 // Head frame: origin at the neck base, +Y up, facing −Z. Helmet top at y ≈ 0.26.
