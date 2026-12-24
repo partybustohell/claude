@@ -183,9 +183,10 @@ void facet(vec3 p, out vec3 tl, out float edge, out float valley) {
 uniform sampler2D uSnowN;
 
 // ---- near rock: the buttress beside the start and the outcrop on the crest
-// The baked rock value is 1 on bare rock and about 0.7 where snow lies on rock
-// (ROCK_SNOW in sim/terrain.js). The scans are projected along the axes; the
-// bed planes and joints of the buttress are the ones its geometry is built on.
+// The baked rock value is 1 on bare rock and falls to about 0.7 as snow lies
+// thicker on it (ROCK_SNOW in sim/terrain.js). The scan is projected along the
+// axes; the fracture planes of the buttress are the ones its geometry is
+// built on, and everything else here is finer than that geometry.
 #ifdef NEARTEX
 vec3 nrTex(sampler2D t, vec2 ux, vec2 uy, vec2 uz, vec3 bw) { return texture(t, ux).rgb * bw.x + texture(t, uy).rgb * bw.y + texture(t, uz).rgb * bw.z; }
 vec3 nrNor(sampler2D t, vec2 ux, vec2 uy, vec2 uz, vec3 bw) {
@@ -196,10 +197,15 @@ vec3 nrNor(sampler2D t, vec2 ux, vec2 uy, vec2 uz, vec3 bw) {
 float nrLine(float d, float w, float px) { return (1. - smoothstep(w, w + px, abs(d))) * clamp(3. * w / px, 0., 1.); }
 
 // Returns the rock albedo; Nr = shading normal, rk = how much of the pixel is
-// bare rock (the rest is snow or frost), crack = occlusion in cracks.
-vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float rk, out float crack) {
-  float bare = smoothstep(.715, .745, rockAmt);
-  Nr = N; rk = 0.; crack = 0.;
+// bare rock (the rest is snow or frost), crack = occlusion in cracks and under
+// lips, amb = how much more of the sky and the sunlit snow the rock sees than
+// the ground at its foot does.
+vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float rk, out float crack, out float amb) {
+  // Thin snow gives way to rock along a line broken up below the lattice.
+  float nb = vnoise(wp.xz * 19.) * .6 + vnoise(wp.xz * 53. + 7.) * .4;
+  // Snow does not cling to a face: there the rock shows down to its foot.
+  float bare = smoothstep(.76, .80, rockAmt + (nb - .5) * .14 + .3 * smoothstep(.55, .25, N.y));
+  Nr = N; rk = 0.; crack = 0.; amb = 1.;
   if (bare <= 0.) return vec3(0.);
   const vec3 LW = vec3(.3, .5, .2);
   vec3 bw = abs(N); bw *= bw; bw *= bw; bw /= bw.x + bw.y + bw.z;
@@ -208,66 +214,69 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
   vec3 alb, dN;
   float frost;
   if (wp.z > -12.) {
-    // Buttress: bedded grey-brown rock; the strata of the scan follow the dip.
-    vec3 bd = rockBed(vec3(wp.x, wp.y - .025 * smoothstep(.5, .9, N.y), wp.z));
-    float j = bd.x, yb = wp.y + BED_DZ * wp.z + BED_DX * wp.x + BED_WA * sin(BED_WX * wp.x + BED_WZ * wp.z);
-    vec2 jA = rockJoint(wp.x, j, 0.), jB = rockJoint(wp.z, j, 1.), jM = rockJointW(wp.x - BED_MX, BED_WM, 50., 0.);
-    float o0 = .35 + .65 * hash12(vec2(j, 7.3)), o1 = .35 + .65 * hash12(vec2(j + 1., 7.3)); // how open each bed plane is
-    float sA = 1. - smoothstep(.6, .9, abs(N.x)), sB = 1. - smoothstep(.6, .9, abs(N.z));
+    // Buttress: massive grey-brown rock, broken along its bed planes.
+    // Its front and back run along the sun's rays. The lattice cannot hold
+    // such a face true, and its steps would catch the light in stripes, so
+    // they are shaded as faces turned a little out of the sun.
+    vec2 sd = normalize(uSunDir.xz);
+    float graze = smoothstep(.82, .96, abs(dot(normalize(N.xz + 1e-5), vec2(-sd.y, sd.x)))) * wall;
+    N = normalize(N - vec3(sd.x, 0., sd.y) * (.4 * graze * length(N.xz)));
+    vec4 bd = rockBed(wp);
+    int i0 = int(bd.x), i1 = min(i0 + 1, BED_N - 1);
+    float k = bd.x, yb = bd.w;
     float wx = bw.x / (bw.x + bw.z + 1e-4); // 1 on the faces toward and away from the track
     float hc = mix(wp.x, wp.z, wx);        // coordinate along the face
-    const float WL = .0035;
-    float cBed = max(nrLine(bd.y, WL * (1. + 1.5 * o0), px) * o0, nrLine(bd.z, WL * (1. + 1.5 * o1), px) * o1) * wall;
-    float cA = nrLine(jA.x, WL, px) * (.3 + .7 * hash12(vec2(jA.y, j))) * sA;
-    float cB = nrLine(jB.x, WL, px) * (.3 + .7 * hash12(vec2(jB.y, j + 40.))) * sB;
-    float cM = nrLine(jM.x, WL * 1.8, px) * sA;
-    // Thinner beds inside the thick ones: one to three parting planes each.
-    float bT = bd.y + bd.z, nS = 1. + floor(3. * hash12(vec2(j, 5.7)));
-    float fs = bd.y / bT * (nS + 1.), ks = floor(fs + .5);
-    float ds = (fs - ks) * bT / (nS + 1.);
-    float os = step(.5, ks) * step(ks, nS + .5) * (.25 + .6 * hash12(vec2(j * 7. + ks, 2.9)));
-    float cSub = nrLine(ds, WL * .8, px) * os * wall;
-    crack = max(max(max(cBed, cSub), cM), max(cA, cB));
-    // Weathered edges: a bed rounds off toward the plane above it and is
-    // undercut above the plane below; faces fall away into the joints.
-    float bt = 1. - smoothstep(0., .04, bd.z), bb = 1. - smoothstep(0., .06, bd.y);
-    float ba = 1. - smoothstep(0., .03, abs(jA.x)), bz = 1. - smoothstep(0., .03, abs(jB.x));
-    vec3 bev = vec3(-sign(jA.x) * ba * ba * .5 * sA, (bt * bt * .6 * o1 - bb * bb * .7 * o0) * wall, -sign(jB.x) * bz * bz * .5 * sB);
-    float bs = 1. - smoothstep(0., .03, abs(ds));
-    bev.y -= sign(ds) * bs * bs * .45 * os * wall;
-    // Thin laminae inside the beds.
-    vec3 l1 = vnoised(vec2(hc * 1.7, yb * 46.)), l2 = vnoised(vec2(hc * 4.3 + 9., yb * 110.));
-    float lam = mix(.5, l1.x * .65 + l2.x * .35, fFine);
-    bev.y -= (l1.z * .22 + l2.z * .16) * fFine * wall;
+    float hs = wp.x * .8 + wp.z;           // the same, unbroken round a corner
+    // A fracture gapes in places and is healed in others.
+    float o0 = BED_OPEN[i0] * smoothstep(.22, .55, vnoise(vec2(hs * 1.3 + k * 5.3, k * 1.7))),
+          o1 = BED_OPEN[i1] * smoothstep(.22, .55, vnoise(vec2(hs * 1.3 + (k + 1.) * 5.3, (k + 1.) * 1.7)));
+    const float WL = .004;
+    crack = max(nrLine(bd.y, WL * (1. + 2. * o0), px) * o0, nrLine(bd.z, WL * (1. + 2. * o1), px) * o1) * wall;
+    // The bed above overhangs: dark under its lip, which is as deep as the
+    // fracture is open; the shoulder of the bed below catches the sky.
+    float lipW = .05 + .14 * o0 * vnoise(vec2(hs * 2.3 + k * 3.1, 4.4));
+    float bb = (1. - smoothstep(0., lipW, bd.y)) * o0 * wall, bt = (1. - smoothstep(0., .05, bd.z)) * o1 * wall;
+    vec3 bev = vec3(0., bt * bt * .6 - bb * bb * 1.3, 0.);
 
-    const float S1 = 1. / 2.9, S2 = 1. / .93;
+    const float S1 = 1. / 2.3, S2 = 1. / .61;
     vec2 ux = vec2(wp.z, -yb), uz = vec2(wp.x, -yb), uy = vec2(wp.x, -wp.z);
-    vec3 cD = mix(texture(uRockD, uz * S1).rgb, texture(uRockD, ux * S1).rgb, wx);
-    // The second scan is squeezed so that its fractures run along the beds.
-    vec2 fx = ux * vec2(.45, 1.) * S2, fz = uz * vec2(.45, 1.) * S2;
-    vec3 fD = nrTex(uRock2D, fx, uy * S2, fz, bw);
-    float lumC = dot(cD, LW) / .115, lumF = dot(fD, LW) / .0695;
-    vec2 tcx = texture(uRockN, ux * S1).xy * 2. - 1., tcz = texture(uRockN, uz * S1).xy * 2. - 1.;
-    vec3 dC = (vec3(0., tcx.y, tcx.x) * wx + vec3(tcz.x, tcz.y, 0.) * (1. - wx)) * (1. - bw.y);
-    dN = dC * 1.6 * fMid + nrNor(uRock2N, fx, uy * S2, fz, bw) * .8 * fNear + bev * fMid;
-    // Tone: every bed and every brick its own, then the scans and the laminae.
-    float cellA = jA.y - step(jA.x, 0.), cellB = jB.y - step(jB.x, 0.);
-    float brick = mix(hash12(vec2(cellA, j + 17.)), hash12(vec2(cellB, j)), wx);
-    float tone = (.66 + .36 * hash12(vec2(j, 3.7)) + .2 * brick + .16 * hash12(vec2(j * 7. + floor(fs), 3.1))) * mix(1., lumC, .85 * (1. - bw.y)) * mix(1., lumF, .4) * (.66 + .68 * lam);
-    tone *= (1. - .4 * bb * o0 * wall) * (1. + .3 * bt * o1 * wall);
-    vec3 tint = mix(vec3(1.), cD / (max(dot(cD, LW), .01) * vec3(1.86, .78, .26)), .3);
-    alb = vec3(.33, .245, .18) * tint * clamp(tone, .2, 2.4);
-    // Pale streaks down the faces, rusty staining in patches.
-    float streak = smoothstep(.6, .85, vnoise(vec2(hc * 11., yb * .45 + 3.))) * smoothstep(.3, .6, vnoise(vec2(hc * 1.3 + 7., yb * .25))) * wall;
-    alb = mix(alb, vec3(.40, .385, .37) * clamp(tone, .6, 1.4), .6 * streak);
-    alb *= mix(vec3(1.), vec3(1.22, .93, .74), .5 * smoothstep(.5, .75, vnoise3(wp * .8 + 4.)));
-    // Frost: a thin line on top of some bed planes, hoar in the laminae, rime
-    // on rock that faces the sky.
-    float fl = (1. - smoothstep(0., .02 + .03 * hash12(vec2(j, 1.3)), bd.y)) * wall * step(.5, hash12(vec2(j, 9.1)))
-      * smoothstep(.42, .62, vnoise(vec2(hc * 2.6 + j * 3.1, j * 1.7)));
-    float fd = smoothstep(.55, .9, lam) * smoothstep(.35, .75, vnoise3(wp * 1.7 + 11.)) * fFine * wall;
-    float ft = smoothstep(.55, .82, N.y) * smoothstep(.25, .55, vnoise(wp.xz * 6.) + .15);
-    frost = max(max(fl * .85, fd * .3), ft);
+    // The scan is drawn out along the beds, so its seams lie flatter.
+    vec2 ax = ux * vec2(.62, 1.) * S1, az = uz * vec2(.62, 1.) * S1, ay = uy * S1;
+    vec2 fx = ux * S2 + .37, fz = uz * S2 + .37, fy = uy * S2 + .37;
+    vec3 cD = nrTex(uRock2D, ax, ay, az, bw), fD = nrTex(uRock2D, fx, fy, fz, bw);
+    float lum1 = dot(cD, LW) / .0695, lum2 = dot(fD, LW) / .0695;
+    dN = nrNor(uRock2N, ax, ay, az, bw) * 1.5 * fMid + nrNor(uRock2N, fx, fy, fz, bw) * .9 * fNear + bev * fMid;
+    // Tone: mottled at every size, faintly banded along the bedding.
+    float mot = vnoise3(wp * 2.7) * .45 + vnoise3(wp * 8.3 + 3.) * .33 + vnoise3(wp * 29.) * .22;
+    float fol = vnoise(vec2(hc * .9 + 3., yb * 19. + 2.5 * vnoise(vec2(hc * 1.7, yb * 2.3))));
+    float grain = mix(.5, vnoise3(wp * 170.), fFine);
+    float tone = (.74 + .46 * hash12(vec2(k, 3.7))) * mix(1., lum1, .5) * mix(1., lum2, .4) * (.58 + .84 * mot) * (.9 + .2 * fol) * (.84 + .32 * grain);
+    tone *= (1. - .85 * bb) * (1. + .3 * bt) * mix(1., .82 + .34 * bd.y / (bd.y + bd.z), wall);
+    // Dark weathering stains in patches.
+    tone *= mix(.5, 1.24, smoothstep(.28, .62, vnoise3(wp * vec3(1.3, 1.9, 1.3) + 7.) * .7 + vnoise3(wp * 4.1 + 2.) * .3));
+    // A level top at the foot of the bed above lies under it, out of the light.
+    float ledge = (1. - wall) * (1. - smoothstep(.0, .05, min(bd.y, bd.z))) * BED_OPEN[i1];
+    tone *= 1. - .5 * ledge;
+    crack = max(crack, max(.9 * bb * bb, .6 * ledge));
+    alb = vec3(.236, .17, .118) * clamp(tone, .08, 1.5);
+    // Pale streaks down the faces, a few pale veins across them, lichen.
+    float streak = smoothstep(.62, .9, vnoise(vec2(hc * 9., yb * .5 + 3.))) * smoothstep(.4, .7, vnoise(vec2(hc * .9 + 7., yb * .3))) * wall;
+    float vn = vnoise(vec2(hc * .8 + yb * .45, yb * 1.3 - hc * .35) + 3.3);
+    float vein = (1. - smoothstep(.0, .013, abs(vn - .5))) * smoothstep(.45, .7, vnoise(vec2(hc * .6 + 11., yb * .6))) * fMid;
+    alb = mix(alb, vec3(.36, .35, .33) * clamp(tone, .7, 1.3), max(.7 * streak, .6 * vein));
+    float lichen = smoothstep(.66, .8, vnoise3(wp * 6.3 + 9.)) * smoothstep(.4, .65, vnoise3(wp * 1.1 + 5.));
+    alb = mix(alb, vec3(.30, .31, .26) * clamp(tone, .7, 1.3), .4 * lichen);
+    alb *= mix(vec3(1.), vec3(1.16, .95, .8), .5 * smoothstep(.5, .75, vnoise3(wp * .8 + 4.)));
+    // Rock that the sun reaches is bleached.
+    float sunny = smoothstep(.0, .35, dot(N, uSunDir));
+    alb = mix(alb, dot(alb, LW) * vec3(1.16, 1., .9), .45 * sunny);
+    // Rime on what faces the sky, hoar clinging to the roughness of the faces.
+    float ft = smoothstep(.6, .9, N.y) * smoothstep(.42, .66, vnoise(wp.xz * 4.3) * .7 + vnoise(wp.xz * 17.) * .3 + .08);
+    float fd = smoothstep(.66, .9, vnoise3(wp * vec3(5., 13., 5.) + 11.)) * smoothstep(.5, .75, vnoise3(wp * .9 + 2.)) * smoothstep(.1, .45, N.y) * .45;
+    frost = max(ft, fd);
+    // More light comes from the sunlit snow ahead and to the left than from
+    // the shaded bank, which shows the relief of a face that the sun misses.
+    amb = 1.2 * (1. + .3 * dot(normalize(N + dN).xz, vec2(-.6, -.8)));
   } else {
     // Outcrop: dark massive rock, broken along the seams of the scan.
     const float S1 = 1. / 1.7, S2 = 1. / .55;
@@ -275,11 +284,12 @@ vec3 nearRock(vec3 wp, vec3 N, float rockAmt, float px, out vec3 Nr, out float r
     vec3 cD = nrTex(uRock2D, ux * S1, uy * S1, uz * S1, bw), fD = nrTex(uRock2D, ux * S2 + .37, uy * S2 + .37, uz * S2 + .37, bw);
     float lum1 = dot(cD, LW) / .0695, lum2 = dot(fD, LW) / .0695;
     dN = nrNor(uRock2N, ux * S1, uy * S1, uz * S1, bw) * 1.6 * fMid + nrNor(uRock2N, ux * S2 + .37, uy * S2 + .37, uz * S2 + .37, bw) * .8 * fNear;
-    alb = vec3(.078, .066, .057) * clamp(mix(1., lum1, .8) * mix(1., lum2, .5), .3, 2.2);
+    alb = vec3(.07, .056, .045) * clamp(mix(1., lum1, .8) * mix(1., lum2, .5), .3, 2.2);
     crack = smoothstep(.75, .35, lum1) * .6;
     // Snow packed onto anything that faces the sky and into the seams.
-    frost = max(smoothstep(.50, .80, N.y) * smoothstep(.2, .5, vnoise(wp.xz * 7.) + .2),
-                smoothstep(.62, .8, vnoise3(wp * vec3(3., 6., 3.))) * smoothstep(.15, .5, N.y));
+    frost = max(smoothstep(.6, .9, N.y) * smoothstep(.4, .65, vnoise(wp.xz * 5.) * .7 + vnoise(wp.xz * 17.) * .3 + .1),
+                smoothstep(.68, .86, vnoise3(wp * vec3(3., 6., 3.))) * smoothstep(.25, .6, N.y));
+    amb = 2.4;
   }
   Nr = normalize(N + dN);
   rk = bare * (1. - frost);
@@ -408,8 +418,8 @@ void main() {
   s.alb = snowAlb;
   if (rockAmt > .01) {
     vec3 Nr;
-    float rk, crack;
-    vec3 ra = nearRock(wp, N, rockAmt, px, Nr, rk, crack);
+    float rk, crack, amb;
+    vec3 ra = nearRock(wp, N, rockAmt, px, Nr, rk, crack, amb);
     s.alb = mix(s.alb, ra, rk);
     s.N = normalize(mix(N, Nr, rk));
     s.gloss = mix(s.gloss, .12, rk);
@@ -418,7 +428,7 @@ void main() {
     // The baked occlusion is measured for the snow at the foot of a wall; the
     // face itself stands open to the sky on its own side and to the sunlit snow
     // and rock beyond, which the ambient term for the ground does not count.
-    s.ao = mix(s.ao, mix(s.ao, 1., .45) * (wp.z > -12. ? 1.8 : 3.6) * (1. - .5 * crack), rk);
+    s.ao = mix(s.ao, mix(s.ao, 1., .25) * amb * (1. - .6 * crack), rk);
   } else {
     s.N = N;
   }
@@ -813,7 +823,12 @@ export class TerrainRender {
     for (let l = 0; l < CLIP_LEVELS; l++) {
       const uniforms = { ...this.uni, uLevel: U(new THREE.Vector4(0, 0, 0.01 * (1 << l), l)), uHalf: U(this.N / 2), uInner: U(new THREE.Vector4(1e9, 1e9, -1e9, -1e9)) };
       const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_CLIP, fragmentShader: FRAG, defines: { NEARTEX: 1 } });
-      const depth = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_CLIP, fragmentShader: FRAG_DEPTH, side: THREE.BackSide });
+      // The terrain is one sheet, not a closed body, so it is drawn into the
+      // shadow maps by both sides (here and in the two materials below). Drawn
+      // by the faces turned away from the sun alone, snow that leans on a rock
+      // face or lies in a trench under a sunward wall has nothing in front of
+      // it in the map and stays lit.
+      const depth = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_CLIP, fragmentShader: FRAG_DEPTH, side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.frustumCulled = false;
       mesh.userData.depthMaterial = depth;
@@ -825,7 +840,7 @@ export class TerrainRender {
   _staticMaterial(nearTex, inner, cell = 1) {
     const uniforms = { ...this.uni, uInner: { value: inner }, uCell: { value: cell } };
     const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_STATIC, fragmentShader: FRAG, defines: nearTex ? { NEARTEX: 1 } : {} });
-    const depth = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_STATIC, fragmentShader: FRAG_DEPTH, side: THREE.BackSide });
+    const depth = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT_STATIC, fragmentShader: FRAG_DEPTH, side: THREE.DoubleSide });
     return { mat, depth };
   }
 
@@ -981,7 +996,7 @@ export class TerrainRender {
     const mat = new THREE.ShaderMaterial({
       uniforms: { uInner: { value: new THREE.Vector4(1e9, 1e9, -1e9, -1e9) } },
       vertexShader: 'varying vec3 vWorld; void main(){ vWorld = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.); }',
-      fragmentShader: FRAG_DEPTH, side: THREE.BackSide,
+      fragmentShader: FRAG_DEPTH, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(g, mat);
     mesh.frustumCulled = false;
