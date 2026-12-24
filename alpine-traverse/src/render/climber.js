@@ -275,7 +275,6 @@ const smooth01 = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 const SHIN = BODY.shin - 0.06;                       // knee to the ankle point inside the boot shaft
 const LEG_MAX = (BODY.thigh + SHIN) * 0.985;         // limbs stop short of dead straight, so joints never snap
 const ARM_MAX = (BODY.upperArm + BODY.foreArm) * 0.985;
-const HIP_BACK = 0.55;                               // m the hips go back in a full bow, as far as the legs allow
 const SHOULDER_GIVE = 0.09;                          // m a reaching shoulder comes forward with the arm
 const SHOULDER_CLEAR = 0.2;                          // m a shoulder keeps below a camera that is over it
 const KNEE_OUT = 0.06;
@@ -334,12 +333,11 @@ export class Climber {
       ankles[s].set(BOOT.ankle[0], BOOT.ankle[1] + 0.06, BOOT.ankle[2]).applyMatrix4(m);
     }
 
-    // Bowing to look at the feet, the hips go back under the leaning trunk until the
-    // legs are straight: knees and thighs are then behind the eye, and what shows is
-    // the shins running up from the bottom of the view to the boots. The hips never sit
-    // further from an ankle than the leg is long.
-    const st = stoopOf(p[P.HPITCH], p[P.HYAW] - yaw);
-    const hipC = v().copy(pel).addScaledVector(f, -HIP_BACK * st);
+    // Bowing to look at the feet or to reach the axe, the hips go back under the leaning
+    // trunk (the simulation decides how far): knees and thighs are then behind the eye, and
+    // what shows is the shins running up from the bottom of the view to the boots. The hips
+    // never sit further from an ankle than the leg is long.
+    const hipC = v().set(p[P.HIP], p[P.HIP + 1], p[P.HIP + 2]);
     for (let k = 0; k < 3; k++) for (let s = 0; s < 2; s++) {
       _c.copy(hipC).addScaledVector(r, (s === 0 ? -1 : 1) * BODY.hipHalf).sub(ankles[s]);
       const d = _c.length();
