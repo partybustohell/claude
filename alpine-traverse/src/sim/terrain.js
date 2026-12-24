@@ -98,6 +98,19 @@ function lipOut(z, side) {
   return 0.35 * sstep(-6.0, -7.4, z) * (0.6 + noise2(z * 0.21, 7.7));
 }
 
+// The bank right of the trodden line, from the start to the top of the step: its height above
+// the line. At the start (wt) it is worn down to a low lip: the trench there is cut into level
+// snow, and its wall is the clean edge of that cut (see the imprint field).
+const wallTop = (z, wb, wt) => 0.125 - 0.01 * wb - wt * (0.05 + 0.015 * sstep(0.05, 0.5, noise2(z * 1.45 - 3.3, 6.6)));
+// How much of that bank is still missing at u metres right of the line (0 at its top): the
+// imprint field builds the groove's clean right edge out of it.
+export function wallLack(u, z) {
+  if (u <= 0 || z > 3.6 || z < -6.4) return 0;
+  const wb = sstep(-2.1, -3.5, z), wt = sstep(-2.6, -1.9, z);
+  const sw = u + 0.045 * noise2(z * 1.7 - 7.3, 6.1) + 0.02 * noise2(z * 4.9, 1.4);
+  return (1 - sstep(-4.0, -6.3, z)) * wallTop(z, wb, wt) * (1 - sstep(0.18, 0.3 + 0.04 * wb + 0.08 * wt, sw));
+}
+
 // Cross-section relative to the crest line; u < 0 is the left (basin) side.
 // The crest is a broad rounded top: the forms that stand on it are added by
 // snowForms(). At the start the route lies in a trench with broken walls.
@@ -126,8 +139,7 @@ function profile(u, z, ut) {
     const e = 0.6 * sstepInt(110, 300, s);
     // Right wall, then a low bench of hard snow that climbs gently toward the rock.
     const sw = s + 0.045 * noise2(z * 1.7 - 7.3, 6.1) + 0.02 * noise2(z * 4.9, 1.4);
-    // At the start the wall is worn low, lower still in places where the sun comes in over it.
-    hs = (0.125 - 0.01 * wb - wt * (0.035 + 0.045 * sstep(0.05, 0.5, noise2(z * 1.45 - 3.3, 6.6)))) * sstep(0.18, 0.3 + 0.04 * wb + 0.08 * wt, sw) - 0.025 * (s > 0.34 ? Math.min(s, 4) - 0.34 : 0) + 0.3 * sstep(4.5, 9, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
+    hs = wallTop(z, wb, wt) * sstep(0.18, 0.3 + 0.04 * wb + 0.08 * wt, sw) - 0.025 * (s > 0.34 ? Math.min(s, 4) - 0.34 : 0) + 0.3 * sstep(4.5, 9, s) - lerp(0.0, 0.85, wr) * sstepInt(1.8, 3.6, s) - (1 - wr) * 0.85 * sstepInt(9.5, 11, s) + e;
     // Past the step the right shoulder rolls over within a metre into a face
     // too steep to be seen from the crest; lower down it lies back again.
     const n = crestNew(z), a0 = 1.3 + lipOut(z, 1) * (1 - 0.5 * n) - 0.5 * n;
@@ -159,7 +171,7 @@ const FORMS = (() => {
   };
   // Start, right of the trench: the pillow the axe stands in, the scoop below
   // it, and low dunes on the bench.
-  add(0.7, -0.7, 0.6, 0.4, 0.42, -8, 0.1, 0.5, 0.09);
+  add(0.7, -0.7, 0.6, 0.4, 0.42, -8, 0.05, 0.85, 0.09);   // (a low swell: the snow the axe stands in lies in the sun, and no side of it is steep)
   add(0.8, 0.16, 0.22, 0.36, 0.3, 78, -0.065, 0.7, 0.1);
   add(0.82, 0.9, 0.46, 0.4, 0.3, 24, 0.08, 0.75, 0.14);
   add(0.66, -1.85, 0.36, 0.3, 0.26, 18, 0.05, 0.8, 0.14);

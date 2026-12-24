@@ -14,8 +14,7 @@ export const BODY = {
 };
 const REACH = BODY.upperArm + BODY.foreArm + BODY.grip;
 const AXE_TILT_MAX = 35 * DEG;
-const CRAMPON_PRESS = [[0.036, -0.026], [0.036, 0.026], [0, -0.026], [0, 0.026], [0, 0]];   // sole prints that add up to the crampon's: [ahead, to the right] m
-const CRAMPON_STAND = 0.012;
+const FRAME_UNDER = 0.004;   // m the crampon frame lies below the sole: that is what presses the print
 const ARM_BACK = 0.2;   // m the free hand goes back when fully stooped
 const PICK_YAW = 42;   // the pick's heading left of the way the trunk faces, degrees
 const NECK_COMFORT = 70 * DEG;
@@ -103,7 +102,7 @@ export class Player {
     const a = mk(pl), b = mk(pr);
     this.feet = a.x <= b.x ? [a, b] : [b, a];
     if (Math.abs(a.x - b.x) < 0.06) { this.feet[0].x -= 0.04; this.feet[1].x += 0.04; }
-    for (let s = 0; s < 2; s++) this._press(this.feet[s], s === 0 ? -1 : 1, 0);
+    for (let s = 0; s < 2; s++) { const f = this.feet[s]; I.stampBoot(f.x, f.z, f.yaw, s === 0 ? -1 : 1, f.y - FRAME_UNDER, { rim: 0 }); }
 
     this.torsoYaw = 0;
     this.headYaw = -14 * DEG;
@@ -559,23 +558,13 @@ export class Player {
     return false;
   }
 
-  // A crampon is wider and longer than the sole it is strapped to, and on trodden snow its points
-  // hold the sole a little off the floor of the print: the boot presses the outline of the frame
-  // and front points, CRAMPON_STAND below the sole.
-  _press(f, side, rim) {
-    const I = this.w.imprints, fx = -Math.sin(f.yaw), fz = -Math.cos(f.yaw), rx = Math.cos(f.yaw), rz = -Math.sin(f.yaw);
-    for (const [a, b] of CRAMPON_PRESS) {
-      I.stampBoot(f.x + fx * a + rx * b, f.z + fz * a + rz * b, f.yaw, side, f.y - CRAMPON_STAND, { rim, points: a === 0 && b === 0 });
-    }
-  }
-
   _plant(ev) {
     const g = this.g, I = this.w.imprints, T = this.w.terrain, rng = this.w.rng;
     const s = g.foot, foot = this.feet[s], to = g.to, side = s === 0 ? -1 : 1;
     foot.x = to.x; foot.y = to.y; foot.z = to.z; foot.yaw = to.yaw; foot.pitch = to.pitch; foot.roll = to.roll;
     foot.planted = true;
     const onRock = g.rock > 0.5;
-    if (!onRock) this._press(foot, side, g.comp < 0.5 ? 1 : 0.25);
+    if (!onRock) I.stampBoot(foot.x, foot.z, foot.yaw, side, foot.y - FRAME_UNDER, { rim: g.comp < 0.5 ? 1 : 0.25 });
     foot.print = g.print || (onRock ? null : I.addPrint({ x: to.x, z: to.z, yaw: to.yaw, y: to.y, fresh: true }));
     const stepLen = Math.hypot(to.x - g.from.x, to.z - g.from.z);
     this.walked += stepLen * 0.5;
@@ -653,7 +642,7 @@ export class Player {
           f.yaw = this.torsoYaw; f.pitch = 0; f.roll = 0;
           f.x = this.px + this.R[0] * side * 0.1; f.z = this.pz + this.R[1] * side * 0.1;
           f.y = I.surface(f.x, f.z) - 0.09;
-          this._press(f, side, 1);
+          I.stampBoot(f.x, f.z, f.yaw, side, f.y - FRAME_UNDER, { rim: 1 });
           f.print = I.addPrint({ x: f.x, z: f.z, yaw: f.yaw, y: f.y, fresh: true });
           f.planted = true;
           ev.push({ type: 'foot', side, x: f.x, y: f.y, z: f.z, comp: 0, rock: 0, len: 0.2, yaw: f.yaw, kick: true });
