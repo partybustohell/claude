@@ -369,7 +369,11 @@ function snowForms(x, z, ut) {
     }
     h = lerp(was, now, n);
   }
-  return open * rest * h;
+  // High on the bank the wind has scoured a shallow hollow into the top of the
+  // left drift, a pace clear of the line: the drift's top lies back from the
+  // sun there, and the shadow of the rock closes over it sooner.
+  const scour = ut < -0.95 && z < -3.9 && z > -5.3 ? 0.16 * sstep(-0.95, -1.3, ut) * sstep(-2.5, -1.9, ut) * sstep(-3.9, -4.22, z) * sstep(-5.3, -4.8, z) : 0;
+  return open * rest * h - scour;
 }
 
 // ------------------------------------------------------------------ rock

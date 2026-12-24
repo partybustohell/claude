@@ -949,12 +949,12 @@ export class ImprintField {
         const a = fp - p, b = fq - q, k = q * snx + p;
         return (shd[k] * (1 - a) + shd[k + 1] * a) * (1 - b) + (shd[k + snx] * (1 - a) + shd[k + snx + 1] * a) * b;
       };
-      const j0 = Math.max(jA, Math.floor((SZ0 + 0.1 - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((SZ1 - 0.1 - IMP.z0) / c));
+      const j0 = Math.max(jA, Math.floor((SZ0 + 0.1 - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((-1.6 - IMP.z0) / c));
       // The trench up the bank is wider than the steps kicked in it: a hand's
       // breadth either side the crust is crushed and glazed by knees, shafts and
       // sliding boots, a finger or two below the snow beside it, its edge ragged.
       // (Nothing nearer the line than MARGIN_IN: the kicked steps are as they were.)
-      const MARGIN_IN = 0.19;
+      const MARGIN_IN = 0.2;
       for (let j = j0; j <= j1; j++) {
         const z = IMP.z0 + (j + 0.5) * c, t = tx[j], row = j * nx, wm = sstep(-2.2, -2.9, z) * sstep(-6.4, -5.9, z);
         if (wm <= 0) continue;
@@ -966,9 +966,12 @@ export class ImprintField {
             if (au <= MARGIN_IN) continue;
             const w = wm * sstep(MARGIN_IN, MARGIN_IN + 0.025, au) * sstep(edge, edge - 0.035, au);
             if (w <= 0) continue;
-            const k = row + i, d = -(0.011 + 0.013 * pads(x, z, 0.085, 0.11, 41, 0.3)) * w;
-            if (d < h[k]) h[k] = d;
-            if (0.9 * w > m[k]) m[k] = 0.9 * w;
+            // Only where the snow beside the trench lies level: a rim of spoil or a hole stays as it is.
+            const k = row + i, cur = h[k], lv = cur < 0 ? sstep(-0.03, -0.012, cur) : sstep(0.03, 0.012, cur);
+            if (lv <= 0) continue;
+            const d = -(0.011 + 0.013 * pads(x, z, 0.085, 0.11, 41, 0.3)) * w * lv;
+            if (d < cur) h[k] = d;
+            if (0.9 * w * lv > m[k]) m[k] = 0.9 * w * lv;
           }
         }
       }
@@ -996,10 +999,10 @@ export class ImprintField {
           if (g <= 0) continue;
           const cur2 = h[row + i];
           // Layers: every one its own thickness, strong in places and faint in others.
-          const ph = T.height(x, z) / 0.078 + 0.9 * noise2(x * 0.8 + 3.1, z * 0.8 - 1.7) + 0.22 * noise2(x * 2.9 + 1.3, z * 2.9 + 5.5);
+          const ph = T.height(x, z) / 0.078 + 1.5 * noise2(x * 0.8 + 3.1, z * 0.8 - 1.7) + 0.3 * noise2(x * 2.9 + 1.3, z * 2.9 + 5.5);
           const k0 = Math.floor(ph), f = ph - k0, ak = hash2(k0, 77);
-          const patch = 0.4 + 0.6 * sstep(-0.3, 0.3, noise2(x * 1.3 - 4.4, z * 1.3 + 8.1));
-          let r = (0.008 + 0.028 * ak * ak) * patch * ((f < 0.2 ? sstep(0, 0.2, f) : 1 - (f - 0.2) / 0.8) - 0.45);
+          const patch = 0.25 + 0.75 * sstep(-0.3, 0.3, noise2(x * 1.3 - 4.4, z * 1.3 + 8.1));
+          let r = (0.004 + 0.02 * ak * ak) * patch * ((f < 0.2 ? sstep(0, 0.2, f) : 1 - (f - 0.2) / 0.8) - 0.45);
           // Thin sheets within each layer.
           // (They come and go, and wander: never a run of even lines.)
           let f2 = ph * 2.1 + 1.1 * noise2(x * 2.3 - 2.2, z * 2.3 + 0.7) + 0.35 * noise2(x * 7.1 + 5.2, z * 7.1 - 3.3);
@@ -1056,10 +1059,11 @@ export class ImprintField {
     // and the scarps wander. Those that face away from the sun throw a line of
     // shadow; the others catch the light.
     {
-      const j0 = jG, j1 = Math.min(jB, Math.ceil((-6.2 - IMP.z0) / c));
+      // (Along the first paces of the crest only: further on they are too fine to be seen from the line.)
+      const j0 = Math.max(jG, Math.floor((-14.6 - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((-6.2 - IMP.z0) / c));
       for (let j = j0; j <= j1; j++) {
         const z = IMP.z0 + (j + 0.5) * c, t = tx[j], a = keep[j], row = j * nx;
-        const on = sstep(-6.2, -7.0, z) * sstep(zEnd + 0.2, zEnd + 1.2, z) * (1 - 0.65 * sstep(-9.5, -10.5, z));
+        const on = sstep(-6.2, -7.0, z) * sstep(zEnd + 0.2, zEnd + 1.2, z) * (1 - 0.65 * sstep(-9.5, -10.5, z)) * sstep(-14.5, -13.3, z);
         if (on <= 0) continue;
         const rocky = Math.abs(z - ROUTE.outcropZ) < 3.2;
         const iA = Math.max(2, Math.floor((t - 2.0 - IMP.x0) / c)), iB = Math.min(nx - 3, Math.ceil((t + 2.2 - IMP.x0) / c));
