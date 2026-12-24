@@ -5,7 +5,7 @@
 
 import { sstep, clamp, lerp, makeRng } from './mathx.js';
 import { noise2, hash2 } from './noise.js';
-import { trackX, ROUTE } from './terrain.js';
+import { trackX, ROUTE, NEAR as NEARX } from './terrain.js';
 
 export const IMP = { x0: -5.12, z0: -36.96, cell: 0.01, nx: 1024, nz: 4096 };
 IMP.x1 = IMP.x0 + IMP.nx * IMP.cell;
@@ -230,7 +230,7 @@ export class ImprintField {
   }
 
   // Rounded clod of soft snow added to the surface. r: radius across, asp: length / width.
-  stampLump(x, z, r, h, asp = 1, yaw = 0) {
+  stampLump(x, z, r, h, asp = 1, yaw = 0, mk = 0.5) {
     const cs = Math.cos(yaw), sn = Math.sin(yaw), R = r * Math.max(1, asp), c = IMP.cell;
     const i0 = Math.floor((x - R - IMP.x0) / c), i1 = Math.ceil((x + R - IMP.x0) / c);
     const j0 = Math.floor((z - R - IMP.z0) / c), j1 = Math.ceil((z + R - IMP.z0) / c);
@@ -246,7 +246,7 @@ export class ImprintField {
         if (t <= 0) continue;
         const k = j * IMP.nx + i;
         this.h[k] += h * t * t * (3 - 2 * t);
-        const mm = 0.5 * t;
+        const mm = mk * t;
         if (mm > this.m[k]) this.m[k] = mm;
       }
     }
@@ -447,7 +447,8 @@ export class ImprintField {
       const [wStart] = zone(z);
       const a = deco.range(0.09, 0.17);
       if (wStart > 0.5) this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.06, 0.06), a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), 0, deco.range(-0.12, 0.12), deco.range(-0.12, 0.12), deco() * 1000, 0.016, lvl);
-      else this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.08, 0.08), a * 0.8, a * deco.range(0.5, 0.8), deco.range(-1.5, 1.5), 0, deco.range(-0.08, 0.08), deco.range(-0.08, 0.08), deco() * 1000, 0.05, lvl);
+      // Up the bank and on the crest the fill is drifted crumbs, no higher than the floor of the groove.
+      else this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.08, 0.08), a * 0.8, a * deco.range(0.5, 0.8), deco.range(-1.5, 1.5), 0, deco.range(-0.08, 0.08), deco.range(-0.08, 0.08), deco() * 1000, 0.05, Math.min(lvl, -0.07 * (1 - wStart) + 0.02 * sstep(-5.0, -5.9, z)));
     }
     // Trampled stopping place.
     for (let n = 0; n < 26; n++) {
@@ -490,6 +491,11 @@ export class ImprintField {
       if (heap === 0) z -= deco.range(0.08, 0.5);
     }
 
+    // The churned strip on the crest, then everything the wind and the sun
+    // have done to the snow beside the route.
+    this._churn(seed, halfWidth);
+    this._relief(seed, halfWidth);
+
     // Loose fragments: few, of very mixed size, mostly along the margins.
     for (let z = zBeg; z > zEnd; z -= deco.range(0.02, 0.2)) {
       const [wStart, wBank, wCrest] = zone(z);
@@ -498,11 +504,264 @@ export class ImprintField {
       const s = deco() < 0.62 ? -1 : 1;
       const off = deco() < 0.7 ? deco.range(0.18, 0.4) : deco.range(0.0, 0.75);
       const q = deco();
-      const size = 0.01 + 0.022 * q * q + (deco() < 0.1 ? deco.range(0.01, 0.025) : 0);
-      this.debris.push({ x: tx + s * off, z: z + deco.range(-0.02, 0.02), s: size, seed: deco() });
+      const size = 0.008 + 0.018 * q * q + (deco() < 0.1 ? deco.range(0.006, 0.018) : 0);
+      const d = { x: tx + s * off, z: z + deco.range(-0.02, 0.02), s: size, seed: deco() };
+      // Only where the sun reaches: a free crumb in the shade reads as a dark speck.
+      if (T.sunlit(d.x, this.surface(d.x, d.z) + 0.03, d.z, 12)) this.debris.push(d);
     }
     if (fresh) BUILT.set(this.terrain, this._keep(seed));
     this._mark(0, 0, IMP.nx - 1, IMP.nz - 1);
+  }
+
+  // ------------------------------------------------------------ fine relief
+  //
+  // Both passes below only add to what buildTrack() has made, and neither
+  // touches the walked line up to the top of the step: there the prints, the
+  // floor between them and the walls stay exactly as they were stamped, so the
+  // reference pass keeps its footing and its timing.
+
+  // Per row: centre of the track and the half-width inside which nothing is
+  // added. Past the step (z < -6.6) that is only the hollow itself.
+  _rows(halfWidth) {
+    if (this._rw) return this._rw;
+    const c = IMP.cell, tx = new Float32Array(IMP.nz), keep = new Float32Array(IMP.nz), half = new Float32Array(IMP.nz);
+    const zEnd = ROUTE.trackEndZ;
+    for (let j = 0; j < IMP.nz; j++) {
+      const z = IMP.z0 + (j + 0.5) * c;
+      const wStart = sstep(-3.0, -1.9, z), wCrest = sstep(-4.9, -5.9, z);
+      const wRest = sstep(ROUTE.restZ + 1.3, ROUTE.restZ + 0.3, z) * sstep(zEnd - 0.6, zEnd + 0.5, z);
+      const hw = halfWidth(z, wStart, 1 - wStart - wCrest, wCrest, wRest);
+      tx[j] = trackX(z); half[j] = hw;
+      keep[j] = lerp(Math.max(hw + 0.08, 0.27), hw + 0.03, sstep(-6.6, -7.2, z)) * sstep(zEnd - 1.0, zEnd + 0.2, z);
+    }
+    return (this._rw = { tx, keep, half });
+  }
+
+  // The trodden strip on the crest: clods and crumbs between and beside the
+  // old prints, so that the low sun finds lumps, and shadow only the hollows.
+  _churn(seed, halfWidth) {
+    const rnd = makeRng(seed * 15485863 + 29), c = IMP.cell, nx = IMP.nx, h = this.h, m = this.m;
+    const { tx, half } = this._rows(halfWidth);
+    const zEnd = ROUTE.trackEndZ, zTop = -6.6;
+    const jA = Math.floor((zEnd - IMP.z0) / c), jB = Math.floor((zTop - IMP.z0) / c);
+    // Cells under the soles of the registered prints stay as they are.
+    const W = 96, taken = new Uint8Array((jB - jA + 1) * W);
+    for (const p of this.prints) {
+      if (p.z > zTop + 0.3 || p.z < zEnd - 0.3) continue;
+      const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+      const j0 = Math.floor((p.z - 0.2 - IMP.z0) / c), j1 = Math.ceil((p.z + 0.2 - IMP.z0) / c);
+      for (let j = Math.max(jA, j0); j <= Math.min(jB, j1); j++) {
+        const pz = IMP.z0 + (j + 0.5) * c, i0 = Math.round((tx[j] - IMP.x0) / c) - W / 2;
+        const qc = Math.round((p.x - IMP.x0) / c) - i0;
+        for (let q = Math.max(0, qc - 18); q < Math.min(W, qc + 19); q++) {
+          const px = IMP.x0 + (i0 + q + 0.5) * c, dx = px - p.x, dz = pz - p.z;
+          const a = dx * fx + dz * fz, b = dx * -fz + dz * fx;
+          if (soleSD(a, b) < 0.016) taken[(j - jA) * W + q] = 1;
+        }
+      }
+    }
+    const free = (i, j) => { const q = i - (Math.round((tx[j] - IMP.x0) / c) - W / 2); return q < 0 || q >= W || !taken[(j - jA) * W + q]; };
+    // A clod: rounded block, flat-topped when big, lying on what is there.
+    const clod = (x, z, a, b, yaw, hh, edge, sd) => {
+      const cs = Math.cos(yaw), sn = Math.sin(yaw), R = Math.hypot(a, b) + 0.02;
+      const i0 = Math.floor((x - R - IMP.x0) / c), i1 = Math.ceil((x + R - IMP.x0) / c);
+      const j0 = Math.max(jA, Math.floor((z - R - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((z + R - IMP.z0) / c));
+      const base = this.offset(x, z), mn = Math.min(a, b);
+      const k1 = 0.62 + 0.3 * hash2(sd * 977 + 3, 11), k2 = 0.62 + 0.3 * hash2(sd * 977 + 7, 23);
+      for (let j = j0; j <= j1; j++) {
+        const pz = IMP.z0 + (j + 0.5) * c;
+        for (let i = Math.max(1, i0); i <= Math.min(nx - 2, i1); i++) {
+          if (!free(i, j)) continue;
+          const px = IMP.x0 + (i + 0.5) * c, dx = px - x, dz = pz - z;
+          const p = dx * cs + dz * sn, q = -dx * sn + dz * cs, ap = p / a, aq = q / b;
+          const e = Math.max(Math.abs(ap), Math.abs(aq), (ap + aq) * k1, (aq - ap) * k2);
+          if (e >= 1) continue;
+          const w = sstep(0, edge, (1 - e) * mn), k = j * nx + i, cur = h[k];
+          const top = base + hh * (0.8 + 0.2 * w) + 0.12 * p - 0.1 * q + 0.005 * noise2(px * 55 + sd, pz * 55);
+          if (top > cur) h[k] = lerp(cur, top, w);
+          if (0.35 * w > m[k]) m[k] = 0.35 * w;
+        }
+      }
+    };
+    for (let z = zTop; z > zEnd + 0.4; ) {
+      const j = Math.floor((z - IMP.z0) / c), hw = half[j], t = tx[j];
+      const on = sstep(zTop, zTop - 0.5, z) * sstep(zEnd + 0.4, zEnd + 1.2, z);
+      const side = rnd() < 0.52 ? -1 : 1, q = rnd(), r5 = rnd(), r6 = rnd(), r7 = rnd(), r8 = rnd(), r9 = rnd();
+      if (rnd() < on) {
+        if (q < 0.36) {
+          // Along the margins: what each boot has shouldered aside.
+          const big = r5 < 0.3, a = big ? 0.07 + 0.065 * r6 : 0.035 + 0.04 * r6;
+          clod(t + side * (hw + (r7 - 0.35) * 0.2 + a * 0.3), z, a, a * (0.6 + 0.35 * r8), (r9 - 0.5) * 3, a * (big ? 0.55 + 0.45 * r8 : 0.6 + 0.5 * r8), big ? 0.035 : 0.025, r9 * 1000);
+        } else {
+          // Between the prints: crumbs and knobs, trodden half flat on the line itself.
+          const r = 0.03 + 0.05 * r6 * r6, u = (r7 * 2 - 1) * (hw + 0.05);
+          const jj = Math.floor((z - IMP.z0) / c), ii = Math.floor((t + u - IMP.x0) / c);
+          if (free(ii, jj)) this.stampLump(t + u, z, r, r * (0.35 + 0.4 * r8) * (Math.abs(u) < 0.15 ? 0.6 : 1), 1 + 0.6 * r5, r9 * 3.14, 0.4);
+        }
+      }
+      z -= 0.006 + 0.016 * rnd();
+    }
+  }
+
+  // Relief of the snow beside the route, to 2.5 m either side: grain and
+  // crust, low sastrugi drawn out along the wind, broken plates, pocks, crumbs
+  // and clods, flutes on the steep faces of the drifts. All of it is height:
+  // under the low sun every centimetre throws a shadow.
+  _relief(seed, halfWidth) {
+    const T = this.terrain, c = IMP.cell, nx = IMP.nx, h = this.h, m = this.m;
+    const rnd = makeRng(seed * 104729 + 71);
+    const { tx, keep, half } = this._rows(halfWidth);
+    const zEnd = ROUTE.trackEndZ;
+    const jA = Math.max(1, Math.floor((zEnd - 0.9 - IMP.z0) / c)), jB = IMP.nz - 2;
+    const w3 = [0, 0, 0];
+    // How much may be added at a cell: nothing on the walked line, in a hollow
+    // or on rock.
+    const guard = (i, j, x) => {
+      const au = Math.abs(x - tx[j]), a = keep[j];
+      if (au <= a || h[j * nx + i] < -0.004) return 0;
+      return au >= a + 0.12 ? 1 : sstep(a, a + 0.12, au);
+    };
+    const lump = (x, z, r, hh, asp, yaw, mk) => {
+      const cs = Math.cos(yaw), sn = Math.sin(yaw), R = r * Math.max(1, asp);
+      const i0 = Math.max(1, Math.floor((x - R - IMP.x0) / c)), i1 = Math.min(nx - 2, Math.ceil((x + R - IMP.x0) / c));
+      const j0 = Math.max(jA, Math.floor((z - R - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((z + R - IMP.z0) / c));
+      const ia = 1 / (r * asp), ib = 1 / r;
+      for (let j = j0; j <= j1; j++) {
+        const pz = IMP.z0 + (j + 0.5) * c;
+        for (let i = i0; i <= i1; i++) {
+          const px = IMP.x0 + (i + 0.5) * c, dx = px - x, dz = pz - z;
+          const p = (dx * cs + dz * sn) * ia, q = (-dx * sn + dz * cs) * ib, t = 1 - p * p - q * q;
+          if (t <= 0) continue;
+          const g = guard(i, j, px);
+          if (g <= 0) continue;
+          const k = j * nx + i;
+          // A pock never goes deep enough to read as part of the groove.
+          h[k] = Math.max(h[k] + g * hh * t * t * (3 - 2 * t), Math.min(h[k], -0.03));
+          if (mk * t * g > m[k]) m[k] = mk * t * g;
+        }
+      }
+    };
+    // Rounded clod, steeper on one side, lying on the surface.
+    const clod = (x, z, a, b, yaw, hh, sd) => {
+      const cs = Math.cos(yaw), sn = Math.sin(yaw), R = Math.hypot(a, b) + 0.02;
+      const i0 = Math.max(1, Math.floor((x - R - IMP.x0) / c)), i1 = Math.min(nx - 2, Math.ceil((x + R - IMP.x0) / c));
+      const j0 = Math.max(jA, Math.floor((z - R - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((z + R - IMP.z0) / c));
+      const base = this.offset(x, z), mn = Math.min(a, b);
+      const k1 = 0.6 + 0.32 * hash2(sd * 977 + 3, 11), k2 = 0.6 + 0.32 * hash2(sd * 977 + 7, 23), edge = mn * (0.35 + 0.4 * hash2(sd * 31, 5));
+      for (let j = j0; j <= j1; j++) {
+        const pz = IMP.z0 + (j + 0.5) * c;
+        for (let i = i0; i <= i1; i++) {
+          const px = IMP.x0 + (i + 0.5) * c, dx = px - x, dz = pz - z;
+          const p = dx * cs + dz * sn, q = -dx * sn + dz * cs, ap = p / a, aq = q / b;
+          const e = Math.max(Math.abs(ap), Math.abs(aq), (ap + aq) * k1, (aq - ap) * k2);
+          if (e >= 1) continue;
+          const g = guard(i, j, px);
+          if (g <= 0) continue;
+          const w = sstep(0, edge, (1 - e) * mn) * g, k = j * nx + i, cur = h[k];
+          const top = base + hh * (0.75 + 0.25 * sstep(0, mn, (1 - e) * mn)) + 0.18 * hh * (ap - aq) + 0.004 * noise2(px * 60 + sd, pz * 60);
+          if (top > cur) h[k] = lerp(cur, top, w);
+          if (0.22 * w > m[k]) m[k] = 0.22 * w;
+        }
+      }
+    };
+
+    // --- what lies on the surface
+    for (let z = IMP.z1 - 0.3; z > zEnd - 0.4; z -= 0.05) {
+      const j = Math.floor((z - IMP.z0) / c), t = tx[j], a = keep[j] + 0.02;
+      const wStart = sstep(-3.0, -1.9, z), wCrest = sstep(-4.9, -5.9, z), wBank = 1 - wStart - wCrest;
+      // Crumbs thrown out of the line: thick beside it, thinning within a metre.
+      const nCr = 1.1 * wStart + 0.9 * wBank + 1.6 * wCrest;
+      for (let n = rnd() < nCr % 1 ? Math.ceil(nCr) : Math.floor(nCr); n > 0; n--) {
+        const side = rnd() < 0.58 ? -1 : 1, q = rnd(), r = 0.016 + 0.045 * q * q * q + (rnd() < 0.08 ? 0.03 : 0);
+        const off = a + r + 0.55 * Math.pow(rnd(), 1.8);
+        lump(t + side * off, z + rnd() * 0.05, r, r * (0.4 + 0.45 * rnd()), 1 + 0.7 * rnd(), rnd() * 3.14, 0.25);
+      }
+      // Scattered further out, in drifts of their own.
+      for (let n = 0; n < 2; n++) {
+        const x = t + (rnd() * 2 - 1) * 2.3, zz = z + rnd() * 0.05, r = 0.02 + 0.05 * rnd() * rnd();
+        if (noise2(x * 0.9 + 31.7, zz * 0.9 - 8.3) + 0.35 * rnd() > 0.28) lump(x, zz, r, r * (0.3 + 0.4 * rnd()), 1 + rnd(), rnd() * 3.14, 0);
+        else { rnd(); rnd(); rnd(); }
+      }
+      // Clods: rounded lumps of old debris along the left margin of the bank,
+      // chunks packed along both banks of the crest.
+      const nCl = 0.1 * wStart + 0.16 * wBank + 0.5 * wCrest * sstep(-6.2, -7.0, z);
+      if (rnd() < nCl) {
+        const left = rnd() < (wCrest > 0.5 ? 0.55 : 0.85), aa = 0.04 + 0.075 * rnd() * rnd() + (rnd() < 0.12 ? 0.05 : 0);
+        const off = a + aa + (wCrest > 0.5 ? 0.42 * Math.pow(rnd(), 1.5) : 0.5 * rnd());
+        const x = t + (left ? -off : off);
+        if (T.rockAt(x, z) < 0.2) clod(x, z, aa, aa * (0.6 + 0.35 * rnd()), (rnd() - 0.5) * 3, aa * (0.55 + 0.5 * rnd()), rnd() * 1000);
+        else { rnd(); rnd(); rnd(); rnd(); }
+      }
+      // Pocks: old holes of spike and pole, in groups beside the line on the right.
+      if (rnd() < 0.05) {
+        const cx = t + a + 0.08 + 0.4 * rnd(), n = 3 + Math.floor(rnd() * 6);
+        for (let q = 0; q < n; q++) { const r = 0.02 + 0.028 * rnd(); lump(cx + (rnd() - 0.5) * 0.3, z + (rnd() - 0.5) * 0.4, r, -r * (0.5 + 0.4 * rnd()), 1, 0, 0.3); }
+      }
+      // Mounds: low rounded heaps a foot or two across, old debris drifted over.
+      // Up to the top of the step none within reach of the axe on the right.
+      if (rnd() < 0.16 * (wStart + wBank) + 0.07 * wCrest) {
+        const r = 0.07 + 0.1 * rnd(), left = rnd() < 0.5, lo = left ? a + r : (z > -6.6 ? Math.max(0.78, a + r) : a + r + 0.5);
+        const x = t + (left ? -1 : 1) * (lo + (left ? 1.2 : 1.5) * rnd());
+        if (T.rockAt(x, z) < 0.05) lump(x, z, r, r * (0.3 + 0.25 * rnd()), 1 + 0.8 * rnd(), rnd() * 3.14, 0);
+        else { rnd(); rnd(); rnd(); }
+      }
+    }
+
+    // --- the surface itself
+    const NX = NEARX;
+    for (let j = jA; j <= jB; j++) {
+      const z = IMP.z0 + (j + 0.5) * c, t = tx[j], a = keep[j];
+      const wStart = sstep(-3.0, -1.9, z), wCrest = sstep(-4.9, -5.9, z), wBank = 1 - wStart - wCrest;
+      const endF = sstep(zEnd - 0.9, zEnd + 0.3, z) * sstep(IMP.z1 - 0.05, IMP.z1 - 0.5, z);
+      const iA = Math.max(1, Math.floor((t - 2.3 - IMP.x0) / c)), iB = Math.min(nx - 2, Math.ceil((t + 2.7 - IMP.x0) / c));
+      const rocky = (z < -0.6 && z > -6.2) || Math.abs(z - ROUTE.outcropZ) < 3.2;
+      // Slopes of the drifts under this row (nearest lattice row).
+      const lj = Math.min(NX.nz - 1, Math.max(0, Math.round((z - NX.z0) / NX.cell))) * NX.nx;
+      for (let i = iA; i <= iB; i++) {
+        const x = IMP.x0 + (i + 0.5) * c, u = x - t, au = u < 0 ? -u : u;
+        if (au <= a) continue;
+        const k = j * nx + i, cur = h[k];
+        if (cur < -0.004) continue;
+        // Under the buttress only the sky lights the snow: the relief has to be bolder to read.
+        let g = (au >= a + 0.12 ? 1 : sstep(a, a + 0.12, au)) * endF * (u < 0 ? sstep(2.3, 1.7, au) : sstep(2.7, 2.0, au)) * (1 + 0.7 * wBank);
+        if (rocky && (u > 0.6 || u < -0.2)) { const rk = T.rockAt(x, z); if (rk > 0) g *= Math.max(0, 1 - rk * 3); }
+        if (g <= 0) continue;
+        // Wind frame: sastrugi lie along (0.8, -0.6), the sun strikes across them.
+        const al = 0.8 * x - 0.6 * z, cr = 0.6 * x + 0.8 * z;
+        // The right shoulder of the crest is wind-polished: less of everything.
+        const smooth = 1 - 0.5 * wCrest * sstep(0.9, 1.5, u);
+        const p1 = noise2(x * 0.62 + 5.1, z * 0.62 - 2.3), p2 = noise2(x * 1.9 - 7.7, z * 1.9 + 4.2);
+        // Grain and crust: everywhere, heavier in patches.
+        // Knobs with creases between them, a hand across and smaller.
+        const n1 = noise2(x * 12.3 + 1.7, z * 12.3), n2 = noise2(x * 23.9 - 3.1, z * 23.9 + 9.2);
+        let r = (0.55 + 0.5 * p2) * smooth * (0.0105 * ((n1 < 0 ? -n1 : n1) - 0.22) + 0.0052 * ((n2 < 0 ? -n2 : n2) - 0.22));
+        // Sastrugi: long ridges a hand apart, each with a steep face away from the sun.
+        const sa = sstep(-0.12, 0.3, p1 + 0.25 * p2) * (u > 0 ? 1 : 0.55 + 0.45 * wCrest);
+        if (sa > 0) {
+          let ph = cr * 12.5 + 2.1 * noise2(al * 0.7 + 3.3, cr * 1.9) + 0.35 * noise2(al * 2.9, cr * 5.3 + 7.7);
+          ph -= Math.floor(ph);
+          r += sa * (0.0035 + 0.003 * (0.5 + 0.5 * p2)) * ((ph < 0.18 ? ph / 0.18 : (1 - ph) / 0.82) - 0.45);
+        }
+        // Broken wind crust: plates a hand or two across, tilted, with open joints.
+        const pl = sstep(0.08, 0.4, -p1 + 0.3 * p2) * (u < 0 ? 1 : 0.45) * (0.4 + 0.6 * wStart + 0.3 * wBank);
+        if (pl > 0) {
+          worley(x / 0.17 + 9.5, z / 0.21 - 4.5, w3);
+          const e = w3[1] - w3[0];
+          r += pl * ((w3[2] - 0.5) * 0.03 * sstep(0, 0.1, e) - 0.008 * sstep(0.07, 0, e));
+        }
+        // Flutes down the steep faces of the drifts.
+        const li = Math.min(NX.nx - 1, Math.max(0, Math.round((x - NX.x0) / NX.cell))) + lj;
+        const gx = T.sx[li], gz = T.sz[li], sl2 = gx * gx + gz * gz;
+        if (sl2 > 0.2 && sl2 < 9) {
+          const sl = Math.sqrt(sl2), f = (x * gz - z * gx) / sl;
+          let ph = f * 14 + 0.6 * noise2(x * 2.3, z * 2.3 + 1.1);
+          ph -= Math.floor(ph);
+          r += sstep(0.45, 1.1, sl) * 0.011 * (Math.abs(ph - 0.5) * 2 - 0.5);
+        }
+        const v = cur + g * r;
+        h[k] = v < -0.03 && v < cur ? Math.min(cur, -0.03) : v;
+      }
+    }
   }
 
   // A compact copy of the built track: in each row only the span that is not zero.
