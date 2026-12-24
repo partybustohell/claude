@@ -369,8 +369,9 @@ const SHAFT_RX = 0.011, SHAFT_RZ = 0.015;      // 22 × 30 mm oval, long axis al
 // shaft axis the head's outline, top line and thickness are that contract: the formulas of the
 // gripped part are frozen there, and the pick and the adze take their own shape outside it.
 const HEAD_KEEP = 0.05;
-const PICK_LEN = 0.172;                         // shaft axis → pick tip
+const PICK_LEN = 0.146;                         // shaft axis → pick tip: a short, curved pick
 const PICK_L0 = 0.17, PICK_DROOP = 0.052;       // top-line curve of the gripped part
+const PICK_CURVE = 2.7;                         // how fast the top line bends down past the hand (1/m)
 const GRIP_Y0 = 0.200, GRIP_Y1 = 0.262;         // rubber grip band, low on the shaft
 const FERRULE_Y0 = 0.074, FERRULE_Y1 = 0.098;   // steel sleeve that holds the spike
 
@@ -391,6 +392,9 @@ function steelPaint(x, y, z, nx, ny, nz, o) {
 // and the sky instead of reading as white plastic; bright values are kept for worn edges, the
 // ground bevels and scratches.
 const STEEL_BODY = [0.54, 0.50, 0.43], STEEL_WORN = [0.93, 0.89, 0.81], STEEL_GRIME = [0.16, 0.135, 0.11];
+// The head is dark forged steel, duller than the bright hardware: its faces take a fraction of the
+// body tone, the worn edges and scratches come up less bright, and the finish is a little rougher.
+const HEAD_TONE = 0.52, HEAD_WORN = 0.62, HEAD_ROUGH = 0.10;
 // The cut edge walls of the plate are not polished: a thin warm oxide sits on them.
 const STEEL_OXIDE = [0.80, 0.58, 0.40];
 function oxidise(o, k, level) {
@@ -417,8 +421,9 @@ function scratches(u, v, seed) {
 }
 
 // u along the brushing direction, v across it, w a third coordinate that separates faces.
-// edge 0..1 = polished by wear, grime 0..1 = dirt and oxide in recesses, tone scales the body.
-function wornSteel(u, v, w, seed, edge, grime, tone, o) {
+// edge 0..1 = polished by wear, grime 0..1 = dirt and oxide in recesses, tone scales the body,
+// worn scales how bright the polished edges and scratches come up.
+function wornSteel(u, v, w, seed, edge, grime, tone, o, worn = 1) {
   const streak = vnoise(u * 16 + seed * 3.7, v * 430 + seed * 1.3, w * 40 + seed) - 0.5;
   const fine = vnoise(u * 90 + 5.1, v * 900 + seed * 9.1, w * 200) - 0.5;
   const cloud = fbm(u * 22 + seed * 2.3, v * 58 + 7.7, w * 30 + 1.9) - 0.5;
@@ -426,8 +431,8 @@ function wornSteel(u, v, w, seed, edge, grime, tone, o) {
   const stain = sstep(0.10, 0.30, cloud) * 0.42 + grime;
   let k = tone * (1 + streak * 0.36 + fine * 0.14 + cloud * 0.26);
   k *= 1 - 0.55 * clamp(stain, 0, 1);
-  const bright = clamp(edge + sc * 0.75, 0, 1);
-  for (let i = 0; i < 3; i++) o[i] = mix(mix(STEEL_BODY[i] * k, STEEL_GRIME[i], clamp(stain, 0, 1) * 0.5), STEEL_WORN[i] * (0.86 + streak * 0.2), bright);
+  const bright = clamp(edge + sc * 0.75, 0, 1) * Math.min(1, worn * 1.3);
+  for (let i = 0; i < 3; i++) o[i] = mix(mix(STEEL_BODY[i] * k, STEEL_GRIME[i], clamp(stain, 0, 1) * 0.5), STEEL_WORN[i] * worn * (0.86 + streak * 0.2), bright);
   o[3] = clamp(0.46 + streak * 0.16 + cloud * 0.10 + stain * 0.22 - bright * 0.22, 0.2, 0.8);
   o[4] = 1 - 0.35 * clamp(stain, 0, 1);
 }
@@ -439,18 +444,18 @@ function pickTopY(z) {
   if (z >= 0) return AXE_L;
   if (z >= -HEAD_KEEP) return AXE_L - PICK_DROOP * Math.pow(Math.min(1, -z / PICK_L0), 1.8);
   const d = -z - HEAD_KEEP;                     // beyond the hand the curve tightens toward the point
-  return PICK_Y5 - PICK_M5 * d - 2.0 * d * d;
+  return PICK_Y5 - PICK_M5 * d - PICK_CURVE * d * d;
 }
 const pickDepth0 = (t) => Math.min(0.031 - 0.018 * sstep(0.05, 0.95, t), (1 - t) * PICK_L0 * 0.45 + 0.0004);
 const PICK_D5 = pickDepth0(HEAD_KEEP / PICK_L0), PICK_DM5 = (pickDepth0((HEAD_KEEP - 1e-5) / PICK_L0) - PICK_D5) / 1e-5;
-const PICK_DEEP = 0.0272;
+const PICK_DEEP = 0.0205;
 // Depth of the blade below its top line (to the tooth tips), s = distance from the shaft axis.
-// Past the hand the blade keeps its full depth, then closes quickly to a blunt point.
+// Past the hand the blade slims to PICK_DEEP, then closes quickly to a blunt point.
 function pickDepthAt(s) {
   if (s <= HEAD_KEEP) return pickDepth0(s / PICK_L0);
   const e = s - HEAD_KEEP, tau = 0.012, dip = PICK_DM5 * tau;
-  const blade = PICK_D5 - dip * (1 - Math.exp(-e / tau)) + (PICK_DEEP - PICK_D5 + dip) * sstep(0, 0.05, e);
-  return smin(blade, (PICK_LEN - s) * 0.72 + 0.0012, 0.007);
+  const blade = PICK_D5 - dip * (1 - Math.exp(-e / tau)) + (PICK_DEEP - PICK_D5 + dip) * sstep(0, 0.032, e);
+  return smin(blade, (PICK_LEN - s) * 0.80 + 0.0012, 0.006);
 }
 function pickDepth(t) { return pickDepthAt(t * PICK_LEN); }
 const headHalfT0 = (z) => (z > -0.015 ? 0.0045 : mix(0.0042, 0.0015, Math.pow(clamp((-z - 0.015) / 0.155, 0, 1), 0.9)));
@@ -458,14 +463,15 @@ const HEAD_T5 = headHalfT0(-HEAD_KEEP);
 function headHalfT(z) {
   if (z >= -HEAD_KEEP) return headHalfT0(z);
   // the forged head steps down to a 4 mm blade just past the hand
-  return mix(HEAD_T5, 0.0021, sstep(HEAD_KEEP, 0.080, -z)) * (1 - 0.30 * sstep(0.11, PICK_LEN, -z));
+  return mix(HEAD_T5, 0.0023, sstep(HEAD_KEEP, 0.080, -z)) * (1 - 0.30 * sstep(PICK_LEN - 0.04, PICK_LEN, -z));
 }
 
-// Teeth: notches cut up into the underside; ramps face the tip, steep faces look back at the shaft.
-const TOOTH_S0 = 0.0615, TOOTH_S1 = PICK_LEN - 0.0115, TOOTH_N = 10, TOOTH_PITCH = (TOOTH_S1 - TOOTH_S0) / TOOTH_N, TOOTH_STEEP = 0.22;
+// Teeth: coarse saw notches cut up into the underside from the hand to the point; ramps face the tip,
+// steep faces look back at the shaft.
+const TOOTH_S0 = 0.0535, TOOTH_S1 = PICK_LEN - 0.0085, TOOTH_N = 10, TOOTH_PITCH = (TOOTH_S1 - TOOTH_S0) / TOOTH_N, TOOTH_STEEP = 0.24;
 function toothDepth(s) {
   if (s < TOOTH_S0 - 1e-9 || s > TOOTH_S1 + 1e-9) return 0;
-  return Math.min(mix(0.0040, 0.0056, (s - TOOTH_S0) / (TOOTH_S1 - TOOTH_S0)), 0.40 * pickDepthAt(s));
+  return Math.min(mix(0.0062, 0.0052, (s - TOOTH_S0) / (TOOTH_S1 - TOOTH_S0)), 0.46 * pickDepthAt(s));
 }
 function toothCut(s) {
   const nd = toothDepth(s);
@@ -560,16 +566,17 @@ function headPaint(x, y, z, nx, ny, nz, o) {
   const notch = sstep(0.0005, 0.0030, toothCut(s)) * sstep(0.0045, 0.0008, y - yB);
   const grime = 0.55 * notch + 0.25 * sstep(0.03, 0.0, Math.abs(w - GRIND_W0 + 0.03)) * sstep(HEAD_KEEP, 0.078, s) * face
     + 0.35 * sstep(0.03, 0.012, s) * sstep(0.722, 0.712, y);
-  wornSteel(z, y - yT, x, 11 + (x > 0 ? 0 : 5), clamp(edge, 0, 1), grime, 1 + ground * (0.22 + cross * 0.22), paintTmp);
-  oxidise(paintTmp, wall * 0.85 * (1 - 0.6 * lowEdge), 0.86 + cross * 0.3);
+  wornSteel(z, y - yT, x, 11 + (x > 0 ? 0 : 5), clamp(edge, 0, 1), grime, HEAD_TONE * (1 + ground * (0.22 + cross * 0.22)), paintTmp, HEAD_WORN);
+  oxidise(paintTmp, wall * 0.85 * (1 - 0.6 * lowEdge), (0.86 + cross * 0.3) * HEAD_TONE);
   o[0] = paintTmp[0]; o[1] = paintTmp[1]; o[2] = paintTmp[2];
-  o[3] = paintTmp[3] - ground * 0.08; o[4] = paintTmp[4];
+  o[3] = paintTmp[3] + HEAD_ROUGH - ground * 0.08; o[4] = paintTmp[4];
 }
 
 // ── adze ─────────────────────────────────────────────────────────────────
 // d = z − ADZE_Z0 runs along the adze; u (as axeClearance uses it) is d / ADZE_LEN.
-const ADZE_Z0 = 0.004, ADZE_L0 = 0.084, ADZE_LEN = 0.132, ADZE_SAG = 0.0055, ADZE_BEVEL = 0.0052;
-const ADZE_D5 = HEAD_KEEP - ADZE_Z0, ADZE_DS = ADZE_LEN - ADZE_SAG, ADZE_WEND = 0.0400;
+// A short plate: a narrow neck at the head flaring to the cutting edge, with an oval hole.
+const ADZE_Z0 = 0.004, ADZE_L0 = 0.084, ADZE_LEN = 0.088, ADZE_SAG = 0.0035, ADZE_BEVEL = 0.0048;
+const ADZE_D5 = HEAD_KEEP - ADZE_Z0, ADZE_DS = ADZE_LEN - ADZE_SAG, ADZE_WEND = 0.0295;
 const ADZE_W5 = 0.0125 + 0.0185 * Math.pow(ADZE_D5 / ADZE_L0, 1.25);
 const ADZE_M5 = 0.0185 * 1.25 * Math.pow(ADZE_D5 / ADZE_L0, 0.25) / ADZE_L0;
 const ADZE_FLARE = ADZE_WEND - ADZE_W5 - ADZE_M5 * (ADZE_DS - ADZE_D5) * 0.5;
@@ -588,8 +595,9 @@ function adzeThickAt(d) {
 function adzeTop(u) { return adzeTopAt(u * ADZE_LEN); }
 function adzeHalfW(u) { return adzeHalfWAt(u * ADZE_LEN); }
 function adzeThick(u) { return adzeThickAt(u * ADZE_LEN); }
+const ADZE_TONE = 0.62;
 const adzeEdgeD = (x) => ADZE_LEN - ADZE_SAG * (x / ADZE_WEND) * (x / ADZE_WEND);   // the cutting edge, gently convex
-const ADZE_HOLE = { c: [0.091, 0], ra: 0.0190, rb: 0.0125 };                          // oval lightening hole (d, x)
+const ADZE_HOLE = { c: [0.0555, 0], ra: 0.0150, rb: 0.0092 };                         // oval lightening hole (d, x)
 
 // Plate with one elliptical hole, meshed as rays from the hole rim out to the outline (plan
 // coordinates p, q). Each ray is a closed section — top rows out, bottom rows back — and the
@@ -692,11 +700,10 @@ function adzePaint(x, y, z, nx, ny, nz, o) {
   const cross = vnoise(x * 60, d * 700, 3.3) - 0.5;
   const grime = 0.30 * sstep(0.0035, 0.0008, hd) * flat * (0.4 + 0.6 * vnoise(x * 300, d * 300, 1.7))
     + 0.30 * top * sstep(0.0012, 0.0, Math.abs(eD - ADZE_BEVEL - 0.0006)) + 0.4 * sstep(0.03, 0.012, d);
-  wornSteel(d, x, up > 0 ? 0 : 0.4, 23, clamp(edge, 0, 1), grime, 1.14 + bevel * (0.26 + cross * 0.25), paintTmp);
-  paintTmp[0] *= 0.97; paintTmp[2] *= 1.09;
-  oxidise(paintTmp, wall * 0.9, 0.42 + cross * 0.2);
+  wornSteel(d, x, up > 0 ? 0 : 0.4, 23, clamp(edge, 0, 1), grime, ADZE_TONE * (1 + bevel * (0.24 + cross * 0.22)), paintTmp, HEAD_WORN);
+  oxidise(paintTmp, wall * 0.9, (0.42 + cross * 0.2) * HEAD_TONE);
   o[0] = paintTmp[0]; o[1] = paintTmp[1]; o[2] = paintTmp[2];
-  o[3] = paintTmp[3] - bevel * 0.12; o[4] = paintTmp[4];
+  o[3] = paintTmp[3] + HEAD_ROUGH - bevel * 0.12; o[4] = paintTmp[4];
 }
 
 function ovalRing(y, rx, rz, angles, expo = 2) {
@@ -829,7 +836,7 @@ export function buildAxe() {
     const s = new Soup(), a = uniformAngles(24);
     s.loft([ovalRing(0.6865, SHAFT_RX + 0.0004, SHAFT_RZ + 0.0004, a), ovalRing(0.6885, SHAFT_RX + 0.0019, SHAFT_RZ + 0.0019, a),
       ovalRing(0.716, SHAFT_RX + 0.0019, SHAFT_RZ + 0.0019, a), ovalRing(0.7185, SHAFT_RX + 0.0004, SHAFT_RZ + 0.0004, a)]);
-    parts.push(s.build((x, y, z, nx, ny, nz, o) => wornSteel(Math.atan2(z, x) * 0.013, y, 0, 5, 0.2, 0.2, 0.95, o), 30));
+    parts.push(s.build((x, y, z, nx, ny, nz, o) => wornSteel(Math.atan2(z, x) * 0.013, y, 0, 5, 0.2, 0.2, 0.95 * HEAD_TONE, o, HEAD_WORN), 30));
   }
   // anodised shaft, tessellated finely only where the markings need it
   {
@@ -936,13 +943,14 @@ const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], 
 // unit vector, or `alt` when v is too short to have a direction
 const unit3 = (v, alt) => { const l = Math.hypot(v[0], v[1], v[2]); return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : alt; };
 
-// Outline of the panel on the back of the hand, in (x, z). Angular, like a cut pattern piece.
-const PANEL = [[-0.029, 0.012], [-0.034, -0.048], [-0.026, -0.078], [0.012, -0.081], [0.034, -0.068], [0.040, -0.046], [0.038, 0.012]];
+// Outline of the panel on the back of the hand, in (x, z): the knuckle half only, the wrist half and
+// the thumb side are plain leather. Angular, like a cut pattern piece.
+const PANEL = [[-0.031, -0.034], [-0.034, -0.055], [-0.026, -0.078], [0.012, -0.081], [0.034, -0.068], [0.040, -0.046], [0.036, -0.028], [0.0, -0.024]];
 const PANEL_EDGES = PANEL.map((a, i) => {
   const b = PANEL[(i + 1) % PANEL.length];
   let nx = b[1] - a[1], nz = -(b[0] - a[0]);
   const l = Math.hypot(nx, nz); nx /= l; nz /= l;
-  if (nx * (0.003 - a[0]) + nz * (-0.03 - a[1]) > 0) { nx = -nx; nz = -nz; }   // outward
+  if (nx * (0.003 - a[0]) + nz * (-0.055 - a[1]) > 0) { nx = -nx; nz = -nz; }   // outward
   return [nx, nz, nx * a[0] + nz * a[1]];
 });
 function panelD(x, z) {
@@ -1360,26 +1368,36 @@ function sewGlove(hand, part, toLocal, lod) {
 // under it, the other three over the top and down the far side, thumb round the shaft under
 // the head.
 // R = rotation hand-local → axe frame (row-major), then translation T.
+// The head sits turned under the hand: HEAD_TURN clockwise seen from above, about the shaft, from the
+// heading the simulation gives the pick. The rig turns the axe by that much (HAND.turn) and the glove is
+// modelled in the turned frame, so the wrist, the forearm and the spike stay exactly where they were:
+// only the head (and the print on the shaft) comes round, the adze clear of the wrist on the thumb side.
+const HEAD_TURN = 24 * DEG;
 const GRIP = (() => {
-  const R = eulerYXZ(-20 * DEG, -12 * DEG, 10 * DEG);
-  // the index knuckle rides the near top edge of the head just ahead of the shaft
-  const anchorLocal = [-0.031, 0.0, -0.092], anchorAxe = [-0.0125, 0.7625, -0.036];
+  const cT = Math.cos(HEAD_TURN), sT = Math.sin(HEAD_TURN), turn = [cT, 0, sT, 0, 1, 0, -sT, 0, cT];
+  const R0 = eulerYXZ(-20 * DEG, -12 * DEG, 10 * DEG), R = [];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) R.push(turn[i * 3] * R0[j] + turn[i * 3 + 1] * R0[3 + j] + turn[i * 3 + 2] * R0[6 + j]);
+  // the index knuckle rides just above the top edge of the head, ahead of the shaft
+  const anchorLocal = [-0.031, 0.0, -0.092], anchorAxe = mul3(turn, [-0.0125, 0.7625, -0.036]);
   const ra = mul3(R, anchorLocal);
   const T = [anchorAxe[0] - ra[0], anchorAxe[1] - ra[1], anchorAxe[2] - ra[2]];
   const toLocal = (p) => mulT3(R, [p[0] - T[0], p[1] - T[1], p[2] - T[2]]);
   // The glove itself ends in a short stub at the wrist; the gauntlet is a separate piece that
   // runs up the forearm wherever the arm comes from (buildGauntlet). forearmDir is the way the
   // forearm leaves the wrist when the hand rests on a planted axe, in the axe frame.
-  const forearmDir = norm3([-0.35, 0.91, 0.23]);
+  const forearmDir = mul3(turn, norm3([-0.35, 0.91, 0.23]));
   const cuffDir = mulT3(R, forearmDir);
   const pose = {
+    // a closed fist: the blade passes between the middle and ring fingers, two fingers curl down each
+    // face of the head and their tips come back under the pick against the collar
     fingers: [
-      { splay: -24, curl: [26, 56, 36], drift: [-0.08, -0.02, 0.42] },
-      { splay: 0, curl: [52, 58, 28], drift: [0.0, 0.0, 0.0] },
-      { splay: 3, curl: [62, 88, 40], drift: [0.0, 0.0, 0.0] },
-      { splay: 7, curl: [68, 88, 40], drift: [0.0, 0.0, 0.0] },
+      { splay: 2, curl: [54, 88, 46], drift: [-0.10, 0.0, 0.10], shift: [-0.004, 0, 0] },
+      { splay: 2, curl: [56, 90, 48], drift: [-0.12, -0.04, 0.0], shift: [-0.008, 0, 0] },
+      { splay: 0, curl: [58, 90, 48], drift: [0.10, 0.04, 0.0], shift: [0.003, 0, 0] },
+      { splay: 2, curl: [62, 88, 46], drift: [0.06, 0.0, -0.08], shift: [0.002, 0, 0] },
     ],
-    thumb: [null, [-0.031, 0.744, 0.012], [-0.029, 0.720, -0.008], [-0.017, 0.702, -0.024]].map((p) => (p ? toLocal(p) : [-0.028, -0.010, -0.024])),
+    // thumb: out round the edge of the adze, then forward down the near face to close on the index finger
+    thumb: [null, [-0.037, 0.751, 0.031], [-0.041, 0.729, 0.013], [-0.037, 0.713, -0.005]].map((p) => (p ? toLocal(p) : [-0.028, -0.010, -0.024])),
     cuffDir, cuffPre: 0.016, cuffPost: 0.022, cuffTuck: 0.004, cuffR0: 0.0305, cuffR1: 0.0318, strapAt: 0.012,
   };
   return { R, T, pose, forearmDir };
@@ -1388,7 +1406,7 @@ const GRIP = (() => {
 const r4 = (v) => v.map((q) => Math.round(q * 1e4) / 1e4);
 // Wrist joint and resting forearm direction in the axe frame; length of gauntlet that shows between
 // the wrist and the end of the sleeve, and how far it runs on inside the sleeve.
-export const HAND = { joint: r4(GRIP.T), forearmDir: r4(GRIP.forearmDir), gauntlet: 0.052, tuck: 0.014 };
+export const HAND = { joint: r4(GRIP.T), forearmDir: r4(GRIP.forearmDir), gauntlet: 0.052, tuck: 0.014, turn: HEAD_TURN };
 
 // The glove's gauntlet: modelled along +Y from inside the sleeve (y = 0) down to the wrist.
 export function buildGauntlet() {

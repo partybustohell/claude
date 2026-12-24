@@ -400,7 +400,12 @@ export class Climber {
     const az = v().set(-p[P.PICK], 0, -p[P.PICK + 2]);
     az.addScaledVector(ay, -az.dot(ay)).normalize();
     const ax = v().crossVectors(ay, az);
-    this.axe.matrix.makeBasis(ax, ay, az).setPosition(tip);
+    // The head is held turned under the hand (HAND.turn, clockwise seen from above); the glove is modelled
+    // in that turned frame, so the hand and the arm are where the plain heading would put them.
+    const cT = Math.cos(HAND.turn), sT = Math.sin(HAND.turn);
+    _a.copy(ax).multiplyScalar(cT).addScaledVector(az, sT);
+    _b.copy(az).multiplyScalar(cT).addScaledVector(ax, -sT);
+    this.axe.matrix.makeBasis(_a, ay, _b).setPosition(tip);
     this.glove.matrix.copy(this.axe.matrix);
 
     // Right arm back from the wrist. At full reach the shoulder comes forward with the
