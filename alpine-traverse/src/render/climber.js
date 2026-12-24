@@ -6,13 +6,25 @@ import { BODY, POSE, STOOP_FWD, STOOP_DROP, stoopOf } from '../sim/player.js';
 import { COMMON, SURFACE } from './glsl.js';
 import { buildAxe, buildGloveOnAxe, buildLeftGlove, buildBoot, buildLimb, buildTorso, buildHead, HAND, BOOT } from './props.js';
 
+// One material for everything the climber wears and holds (and the loose snow lumps).
+// Vertex inputs: color = linear albedo, pbr = (roughness, metalness), and optionally
+// fab = (weave u, weave v, cloth class, exposure) on garments built by buildLimb / buildTorso.
+// The surface kind follows from those values:
+//   metal > 0.5            steel: mirrors sky, warm sun glow and the snow, with a brushed micro relief
+//   fab.z > 0.25           cloth: weave and crinkle relief, sheen at grazing angles, soft gloss,
+//                          folds darkened by the baked exposure (1 = shell fabric, 0.5 = matte knit / softshell)
+//   otherwise              leather, rubber, webbing, paint: grain relief growing with roughness
 const PROP_VERT = /* glsl */ `
 attribute vec3 color;
 attribute vec2 pbr;
+attribute vec4 fab;
+uniform float uHasFab;
 varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec3 vColor;
 varying vec2 vPbr;
+varying vec3 vObj;
+varying vec4 vFab;
 void main() {
   mat4 m = modelMatrix;
   #ifdef USE_INSTANCING
@@ -23,6 +35,8 @@ void main() {
   vNormal = mat3(m) * normal;
   vColor = color;
   vPbr = pbr;
+  vObj = position;
+  vFab = mix(vec4(0., 0., 0., 1.), fab, uHasFab);
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -36,25 +50,164 @@ varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec3 vColor;
 varying vec2 vPbr;
+varying vec3 vObj;
+varying vec4 vFab;
+
+// Woven cloth reads darker and less saturated than its nominal colour: threads shadow each
+// other and their surface scatters a little colourless light.
+const float CLOTH_SELF = .5, CLOTH_SAT = .72;
+
+// Tilt the normal by a height field h (metres) known only per fragment (after M. Mikkelsen,
+// "Bump mapping unparametrized surfaces on the GPU").
+vec3 bumpN(vec3 N, vec3 p, float h) {
+  vec3 dpx = dFdx(p), dpy = dFdy(p);
+  vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
+  float det = dot(dpx, r1);
+  vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+  return normalize(abs(det) * N - g);
+}
+
+// What a glossy surface mirrors: sky with the glow round the sun above, snow below.
+vec3 envRefl(vec3 R, float blur, float lit) {
+  vec3 sky = skyBase(normalize(vec3(R.x, max(R.y, 0.) + .04 + blur * .3, R.z)));
+  // a rough surface mirrors a wide cone of sky, pale horizon included: never the dark blue zenith alone.
+  // Thin haze and the white peaks all round also take most of the blue out of what a tool mirrors.
+  sky = mix(sky, vec3(.34, .42, .54), blur * .8);
+  sky = mix(sky, vec3(dot(sky, vec3(.3, .5, .2))) * vec3(1.03, 1., .96), .75);
+  float sd = max(dot(R, uSunDir), 0.);
+  sky += vec3(1., .78, .5) * (.06 * pow(sd, 6.) + .35 * pow(sd, mix(90., 24., blur)));
+  vec3 ground = mix(vec3(.10, .17, .30), vec3(.80, .70, .58), lit);
+  // sky and ground meet in a soft band, also on polished metal: no tone step at the horizon
+  float w = .14 + blur * .5;
+  return mix(ground, sky, smoothstep(-w, w, R.y));
+}
+
 void main() {
-  vec3 N = normalize(vNormal);
+  vec3 Ng = normalize(vNormal);
   vec3 V = normalize(cameraPosition - vWorld);
-  float metal = vPbr.y;
+  // pbr.y is the metalness; garments (never metal) use its negative range for "on a stitched seam"
+  float rough = vPbr.x, metal = max(vPbr.y, 0.), seam = max(-vPbr.y, 0.);
+  vec3 alb = vColor;
+  if (uSnowy > .5) {
+    // loose snow: plain snow shading
+    Surf s;
+    s.alb = alb; s.N = Ng; s.gloss = 1. - rough; s.snow = 1.; s.soft = .62; s.ao = 1.; s.spark = 0.;
+    float shs = dot(Ng, uSunDir) > -.05 ? sunShadow(vWorld + Ng * .006, uShBias.x * 2.5, uShBias.y) : 0.;
+    gl_FragColor = vec4(finish(shade(s, V, shs)) * uFade, 1.);
+    return;
+  }
+  float cloth = step(.25, vFab.z), shell = smoothstep(.6, .9, vFab.z), vis = vFab.w;
+
+  // ---- micro relief
+  float h = 0.;
+  vec3 yarnAmb = vec3(0.);
+  if (cloth > .5) {
+    vec2 uv = vFab.xy;                      // one unit = one ripstop square (4.5 mm)
+    vec2 fw2 = fwidth(uv);
+    float fw = max(fw2.x, fw2.y);
+    if (shell > 0.) {
+      // fine wrinkles pressed into the thin face fabric: short ridges lying mostly round the limb,
+      // a second set on the bias, in patches
+      float c1 = 1. - abs(vnoise(vec2(uv.x * .075, uv.y * .5) + 7.3) * 2. - 1.);
+      float c2 = 1. - abs(vnoise(vec2(uv.x * .87 + uv.y * .5, uv.y * .87 - uv.x * .5) * vec2(.09, .62) + 21.7) * 2. - 1.);
+      c2 *= c2 * smoothstep(.3, .6, vnoise(uv * .06 + 31.));
+      h += (c1 * c1 * .00030 + c2 * .00022) * shell * (1. - smoothstep(.2, .6, fw));
+    }
+    if (shell < 1.) {
+      // softshell and knit are nubbly instead
+      h += (vnoise(uv * 1.9 + 3.1) - .5) * .00014 * (1. - shell) * (1. - smoothstep(.15, .4, fw));
+    }
+    // ripstop grid of heavier threads, then the weave itself, each fading before it would alias
+    vec2 g = abs(fract(uv) - .5);
+    float grid = max(smoothstep(.34, .5, g.x), smoothstep(.34, .5, g.y)) * (1. - smoothstep(.05, .12, fw)) * shell;
+    h += grid * .00007;
+    vec2 t = sin(uv * 37.7);
+    float weave = t.x * t.y * (1. - smoothstep(.02, .045, fw));
+    h += weave * .000025;
+    float fibre = (vnoise(uv * 2.7 + 3.1) - .5) * (1. - smoothstep(.12, .3, fw));
+    // a woven face shadows itself in direct sun: darker than the yarn, with a little colourless scatter
+    // from the fibres. Under light from all round the weave gives the rest back (yarnAmb, added below).
+    vec3 yarn = mix(vec3(dot(alb, vec3(.2126, .7152, .0722))), alb, CLOTH_SAT)
+      * (1. + grid * .045 + weave * .08 + fibre * mix(.26, .12, shell));
+    float selfSh = mix(.7, CLOTH_SELF, shell);
+    alb = yarn * selfSh + mix(.02, .015, shell);
+    yarnAmb = yarn * (1. - selfSh) + .035 * (1. - shell);   // the nap of a softshell also scatters skylight
+    // two rows of topstitching beside every seam
+    float sw = fwidth(seam) + 1e-4;
+    float stitch = (1. - smoothstep(.05, .05 + sw * 1.2, abs(seam - .5))) * (1. - smoothstep(.12, .35, sw))
+      * smoothstep(.12, .2, abs(fract(uv.y * 1.5) - .5));
+    h += stitch * .00012;
+    alb *= 1. + stitch * .28;
+    // light bounces between the faces of a fold: deeper, more saturated colour
+    alb *= mix(vec3(1.), alb / max(max(alb.r, alb.g), max(alb.b, 1e-3)), (1. - vis) * .45);
+  } else {
+    float px = length(fwidth(vObj));
+    if (metal > .5) {
+      // brushed steel: fine streaks along the tool
+      float f1 = 1. - smoothstep(.0004, .0011, px);
+      h += (vnoise3(vObj * vec3(620., 620., 30.)) - .5) * .00005 * f1;
+      h += (vnoise3(vObj * vec3(160., 160., 24.) + 9.) - .5) * .00006;
+    } else {
+      // leather / rubber / webbing grain, stronger on rougher surfaces
+      float gr = smoothstep(.42, .62, rough);
+      float f1 = 1. - smoothstep(.0007, .0018, px), f2 = 1. - smoothstep(.002, .005, px);
+      float c1 = abs(vnoise3(vObj * 430.) - .5), c2 = abs(vnoise3(vObj * 140. + 5.) - .5);
+      h += (c1 * .00028 * f1 + c2 * .0005 * f2) * gr;
+      alb *= 1. - gr * (.5 - c1) * .22 * f1;
+    }
+  }
+  vec3 N = bumpN(Ng, vWorld, h);
+
+  // ---- light
+  float ndl = dot(N, uSunDir), lam = max(ndl, 0.), nv = max(dot(N, V), 0.);
+  float sh = ndl > -.05 ? sunShadow(vWorld + Ng * .006, uShBias.x * 2.5, uShBias.y) : 0.;
+  // is the air round this spot in sunshine? decides the light thrown back up by the snow
+  float lit = sh > .97 ? 1. : sunShadow(vWorld + uSunDir * .22, uShBias.x * 2.5, uShBias.y);
+  sh *= mix(.5, 1., vis);
+
   Surf s;
-  s.alb = vColor * (1. - .55 * metal);
+  s.alb = alb * (1. - .72 * metal);   // brushed, worn metal still scatters a good part of the light
   s.N = N;
-  s.gloss = 1. - vPbr.x;
-  s.snow = uSnowy;
+  s.gloss = 0.;
+  s.snow = 0.;
   s.soft = .62;
-  s.ao = 1.;
+  s.ao = mix(.3, 1., vis);
   s.spark = 0.;
-  float sh = dot(N, uSunDir) > -.05 ? sunShadow(vWorld + N * .006, uShBias.x * 2.5, uShBias.y) : 0.;
   vec3 col = shade(s, V, sh);
-  // Steel mirrors the sky and the lit snow below.
-  vec3 R = reflect(-V, N);
-  vec3 env = R.y > 0. ? skyBase(R) : mix(vec3(.55, .56, .6), vec3(.95, .82, .66) * 1.6, sh * .6) * .5;
-  float fr = pow(1. - max(dot(N, V), 0.), 5.);
-  col += env * mix(vec3(.04) * s.gloss, vColor * .55, metal) * mix(fr, 1., metal);
+  // Held and worn things sit just above bright snow: where the air round a shadowed or back-facing
+  // spot is in sunshine, its sideways and downward faces get the warm light the snow throws back
+  // (shade() gives shadowed surfaces only a fifth of it).
+  float side = .16 + .84 * pow(1. - max(N.y, 0.), 1.5);
+  col += s.alb * uBounce * vec3(1.16, 1.1, .99) * max(lit - sh, 0.) * side * s.ao;
+
+  vec3 H = normalize(V + uSunDir);
+  float ndh = max(dot(N, H), 0.), vdh = max(dot(V, H), 0.);
+  if (cloth > .5) {
+    // light scattered through the fabric softens the terminator
+    float shw = mix(lit, sh, smoothstep(-.05, .12, ndl)) * vis;
+    float wrap = clamp((ndl + .28) / 1.28, 0., 1.);
+    col += alb * uSunCol * shw * max(wrap - lam, 0.) * .5;
+    // fibres catch the light at grazing angles
+    float fz = pow(1. - nv, 3.);
+    vec3 sheen = mix(alb, vec3(dot(alb, vec3(.3, .5, .2))), .3) * 1.5 + .025;
+    vec3 ambE = uSkyAmb * (.55 + .45 * N.y) + uBounce * mix(.18, 1., lit) * (.5 - .5 * N.y);
+    col += sheen * fz * (uSunCol * shw * (.25 + .75 * wrap) + ambE * s.ao) * mix(.3, .6, shell);
+    col += yarnAmb * ambE * s.ao;
+    // soft gloss of the coated face; softshell has none
+    float gl = pow(ndh, 22.) * .06 + pow(ndh, 90.) * .06;
+    col += uSunCol * sh * smoothstep(0., .2, ndl) * gl * shell;
+  } else {
+    // mirror reflection of the surroundings
+    vec3 R = reflect(-V, N);
+    float fr = pow(1. - nv, 5.), gloss = 1. - rough;
+    vec3 F = mix(vec3((.04 * gloss + .96 * fr * gloss * gloss)), vColor + (1. - vColor) * fr, metal);
+    col += envRefl(R, rough, lit) * F * mix(1., .62, metal);
+    // sun highlight, energy-normalised so smooth things glint and rough ones glow
+    float a = max(rough * rough, .04), pw = 2. / (a * a) - 2.;
+    vec3 Fh = mix(vec3(.04), vColor, metal);
+    Fh += (1. - Fh) * pow(1. - vdh, 5.);
+    col += uSunCol * sh * smoothstep(0., .1, ndl) * min(Fh * pow(ndh, pw) * (pw + 2.) * .125 * mix(1., .25, metal), vec3(mix(6., 2., metal)));
+  }
   gl_FragColor = vec4(finish(col) * uFade, 1.);
 }
 `;
@@ -70,7 +223,14 @@ void main() {
 `;
 
 export function makePropMaterials(shared, snowy = 0) {
-  const mat = new THREE.ShaderMaterial({ uniforms: { ...shared, uSnowy: { value: snowy } }, vertexShader: PROP_VERT, fragmentShader: PROP_FRAG });
+  const uHasFab = { value: 0 };
+  const mat = new THREE.ShaderMaterial({ uniforms: { ...shared, uSnowy: { value: snowy }, uHasFab }, vertexShader: PROP_VERT, fragmentShader: PROP_FRAG });
+  // Meshes without the cloth attribute read it as "not cloth, fully exposed".
+  mat.defaultAttributeValues.fab = [0, 0, 0, 1];
+  mat.onBeforeRender = (renderer, scene, camera, geometry) => {
+    const has = geometry.attributes.fab ? 1 : 0;
+    if (uHasFab.value !== has) { uHasFab.value = has; mat.uniformsNeedUpdate = true; }
+  };
   const depth = new THREE.ShaderMaterial({ vertexShader: DEPTH_VERT, fragmentShader: 'void main(){ gl_FragColor = vec4(1.); }', side: THREE.DoubleSide });
   return { mat, depth };
 }
