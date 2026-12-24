@@ -206,11 +206,11 @@ void main() {
 const POST_FRAG = /* glsl */ `
 ${COMMON}
 uniform sampler2D tScene; // exposed scene-linear, with mips
+uniform sampler2D tDepth; // depth of the near partition: 1 where only distant terrain or sky was drawn
 uniform sampler2D tGlow;  // blurred scene at 135 rows, with mips
 uniform vec4 uLens;       // x: tap spacing (px), y: lod of the taps, z: texture suppression, w: edge enhancement
 uniform vec4 uGlow;       // x: halation, y: wide glow, z: veiling flare, w: chroma softness
 uniform float uFade;
-uniform vec4 uDbg; // DEBUG
 
 // Sensor noise after in-camera noise reduction and compression: soft blotches
 // a few pixels across rather than per-pixel grain.
@@ -229,17 +229,20 @@ void main() {
   // survive, faint texture goes. An inner 3x3 and four wider, coarser taps.
   vec3 plain = c0 * 4., keep = c0 * 4.;
   float wk = 4.;
-  // (Likeness is judged against the brightness of the centre: the same
-  // relative ripple counts for more in shade than in sunlit snow, so relief
-  // in shadow is not smoothed away with the snow's glare.)
-  float lk = uLens.z * mix(1., (1.9 + .05) / (l0 * l0 + .05), uDbg.x); float gw = 2. * uDbg.z; // DEBUG
+  // Likeness is judged against the brightness of the centre, as a camera
+  // does that works on encoded values: a ripple of one part in ten counts the
+  // same in shade as in sunlit snow, so the crust of a shaded slope is not
+  // smoothed away while the glare beside it keeps its grain. Distant terrain
+  // (nothing of the near partition drawn there) is judged by the plain
+  // difference instead: seen through that much air its faint texture goes.
+  float nearP = 1. - step(1., texture(tDepth, uv).r);
+  float lk = uLens.z * mix(1., 1.95 / (l0 * l0 + .05), nearP);
 #define TAP(ox, oy, g, L) { vec3 c = textureLod(tScene, uv + d * vec2(ox, oy), L).rgb; float q = sqrt(dot(c, LUMA)) - l0; q *= q * lk; float w = g / (1. + q * q); plain += c * g; keep += c * w; wk += w; }
   TAP(-1., 0., 2., lod) TAP(1., 0., 2., lod) TAP(0., -1., 2., lod) TAP(0., 1., 2., lod)
   TAP(-1., -1., 1., lod) TAP(1., -1., 1., lod) TAP(-1., 1., 1., lod) TAP(1., 1., 1., lod)
-  TAP(-3., 1., gw, lod + 1.4) TAP(3., -1., gw, lod + 1.4) TAP(1., 3., gw, lod + 1.4) TAP(-1., -3., gw, lod + 1.4)
-  plain *= 1. / (16. + 4. * gw);
+  TAP(-3., 1., 2., lod + 1.4) TAP(3., -1., 2., lod + 1.4) TAP(1., 3., 2., lod + 1.4) TAP(-1., -3., 2., lod + 1.4)
+  plain *= 1. / 24.;
   keep /= wk;
-  keep = mix(keep, plain, uDbg.y); // DEBUG
   // Light scattered in the lens: a tight halo around bright snow, a wide
   // faint one, and flare that lifts the blacks with the brightness of the view.
   vec3 scatter = textureLod(tGlow, uv, 0.).rgb * uGlow.x + textureLod(tGlow, uv, 2.5).rgb * uGlow.y;
@@ -257,7 +260,7 @@ void main() {
   float y = dot(col, LUMA);
   vec2 gp = gl_FragCoord.xy * (.8 / uLens.x);
   float n = blotch(gp, uCam.y);
-  vec3 nc = vec3(blotch(gp + 71.3, uCam.y + .37), 0., blotch(gp - 53.9, uCam.y + .71)) * uDbg.w;
+  vec3 nc = vec3(blotch(gp + 71.3, uCam.y + .37), 0., blotch(gp - 53.9, uCam.y + .71)) * .5;
   col += (n + nc - dot(nc, LUMA)) * uCam.z * mix(1., .3, smoothstep(.15, .75, y)) * uFade;
   gl_FragColor = vec4(col, 1.);
 }
@@ -523,7 +526,7 @@ export class Gfx {
     const samples = (this.opts.msaa ?? true) ? 4 : 0;
     // Scene: exposed scene-linear, mipmapped so the composite and the glow
     // chain can read it at any footprint.
-    const scene = this.rtScene = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples, depthBuffer: true, stencilBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+    const scene = this.rtScene = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples, depthBuffer: true, depthTexture: new THREE.DepthTexture(4, 4), stencilBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
     const mk = (mips) => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false, stencilBuffer: false, generateMipmaps: mips, minFilter: mips ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter, magFilter: THREE.LinearFilter });
     this.rtGlowA = mk(false);
     this.rtGlow = mk(true);
@@ -533,19 +536,10 @@ export class Gfx {
     const U = (v) => ({ value: v });
     this.postU = {
       ...this.shared,
-      tScene: U(scene.texture), tGlow: U(this.rtGlow.texture),
-      uLens: U(new THREE.Vector4(1, 0, 200, 0.30)),      // tap spacing (px), tap lod, texture suppression, edge enhancement
+      tScene: U(scene.texture), tDepth: U(scene.depthTexture), tGlow: U(this.rtGlow.texture),
+      uLens: U(new THREE.Vector4(1, 0, 200, 0.30)),      // tap spacing (px), tap lod, texture suppression (larger keeps more), edge enhancement
       uGlow: U(new THREE.Vector4(0.05, 0.025, 0.025, 0.5)), // halation, wide glow, veiling flare, chroma softness
-      uDbg: U(new THREE.Vector4(0, 0, 1, .35)), // DEBUG
     };
-    { // DEBUG
-      const q = new URLSearchParams(location.search), g = (k) => (q.get(k) || '').split(',').filter((x) => x !== '').map(Number);
-      const L = g('lens'), G = g('glow'), D = g('dbg');
-      this._dbgSp = L[0] || 1; if (L.length > 1) this.postU.uLens.value.z = L[1]; if (L.length > 2) this.postU.uLens.value.w = L[2];
-      if (G.length === 4) this.postU.uGlow.value.set(...G);
-      if (D.length === 4) this.postU.uDbg.value.set(...D);
-      if (q.get('grain')) this.shared.uCam.value.z = Number(q.get('grain')) / 255;
-    }
     this.blurU = { tSrc: U(null), uInvSize: U(new THREE.Vector2()), uStep: U(new THREE.Vector4()) };
     const mat = (fragmentShader, uniforms) => new THREE.ShaderMaterial({ uniforms, vertexShader: POST_VERT, fragmentShader, depthTest: false, depthWrite: false });
     this.matBlur = mat(BLUR_FRAG, this.blurU);
@@ -570,7 +564,7 @@ export class Gfx {
     // Softness and grain are tuned on a 540-row frame (the reference film's
     // size) and grow with the square root of the resolution: a larger frame
     // keeps the character without looking like an enlargement.
-    const spacing = Math.max(0.6, 0.8 * Math.sqrt(h / 540)) * (this._dbgSp || 1); // DEBUG
+    const spacing = Math.max(0.6, 0.8 * Math.sqrt(h / 540));
     this.postU.uLens.value.x = spacing;
     this.postU.uLens.value.y = Math.max(0, Math.log2(spacing));
   }

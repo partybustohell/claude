@@ -88,8 +88,11 @@ void main() {
 `;
 
 // ------------------------------------------------------------- spindrift
-// Two kinds of instance share one draw: soft ribbons a few centimetres wide
-// that overlap into thin streamers, and single crystals that flash in the sun.
+// Two kinds of instance share one draw: short soft wisps a hand wide that
+// overlap into a faint haze low over the surface, and single crystals that
+// flash in the sun. The wisps come in gusts, as patches a few metres across
+// that drift with the wind, and are thickest where the air stream leaves a
+// lip: nothing here lines up into bands across the view.
 const ND = 12000;
 // Baked field over the crest: surface height; in the lee of every bump, how far
 // above the surface the air stream has separated; how deep the terrain's own

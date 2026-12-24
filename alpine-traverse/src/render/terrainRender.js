@@ -140,13 +140,16 @@ float snowGlint(vec2 p, vec3 N, vec3 H, float px) {
   return g;
 }
 // Near snow: the values to retune when the camera response or the sky changes.
-const vec3 SNOW_ALB = vec3(.905, .925, .955);  // clean snow within a few metres
+const vec3 SNOW_ALB = vec3(.905, .925, .945);  // clean snow within a few metres
 const vec3 PACK_ALB = vec3(.835, .850, .870);  // trodden, compacted snow
 const vec3 SNOW_DEEP = vec3(.86, .96, 1.02);   // tint of light that has bounced between snow walls
-const vec2 SNOW_SUN = vec2(1.40, 1.11); // the sun's falloff with angle on snow: exponent of the cosine, gain (1, 1 = cosine law)
-const float SNOW_SHADE = .65;  // share of the shared ambient term that reaches level snow in shadow
+const vec2 SNOWN_LEAN = vec2(-.158, -.161), CRUSTN_LEAN = vec2(-.180, -.199); // mean slope of tex/snow_02_nor.jpg and tex/snow_01_nor.jpg
+const vec2 SNOW_SUN = vec2(.80, 1.11); // the sun's falloff with angle on snow: exponent of the cosine, gain (1, 1 = cosine law; softer than that, see below)
+const float SNOW_SHADE = .63;  // share of the shared ambient term that reaches level snow in shadow
 const float SNOW_FORM = .35;   // how much less of it reaches the steep sides of clods and plates in shadow
-const float SNOW_BACK = .11;   // light thrown into a shadow by sunlit snow around it, as a share of uBounce
+const vec3 SNOW_GRAIN = vec3(1.6, .8, .6); // how strongly ripples and crust, the scanned grain, and the walls of prints show by the sky's light in shadow
+const vec3 PACK_SHADE = vec3(.88, .95, 1.0); // trodden snow in shadow against loose snow
+const float SNOW_BACK = .14;   // light thrown into a shadow by sunlit snow around it, as a share of uBounce
 const float SNOW_CUT = 6.0;   // as much again, times this, on the floor of a trench cut into the ground
 const float SNOW_FILL = .10;   // sunlight that reaches a shadow a hand wide through and across the lit snow around it, as a share of uSunCol
 const float SNOW_FILLW = .10;  // the same for a shadow a stride wide
@@ -409,10 +412,14 @@ void main() {
   // Scanned snow: granular wind crust on open snow, trampled snow in the track.
   vec2 qa = vec2(p.x, -p.y) / 1.9, qb = vec2(dot(p, vec2(.8, .6)), -dot(p, vec2(-.6, .8))) / .47, qt = vec2(p.x, -p.y) / 1.7;
   vec3 ta = texture(uSnowN, qa).xyz * 2. - 1., tb = texture(uSnowN, qb).xyz * 2. - 1., tt = texture(uCrustN, qt).xyz * 2. - 1.;
-  vec2 gb = -tb.xy / max(tb.z, .3);
+  // (Neither scan is level: its normals lean about ten degrees one way on
+  // average. Left in, all snow near the camera leans with them, toward the sun
+  // as it happens, and is lit as a slope: the lean is taken out.)
+  vec2 ga = -ta.xy / max(ta.z, .3) - SNOWN_LEAN, gb = -tb.xy / max(tb.z, .3) - SNOWN_LEAN, gt = -tt.xy / max(tt.z, .3) - CRUSTN_LEAN;
   float fFine = smoothstep(.0036, .0012, px);
-  vec2 texS = -(ta.xy / max(ta.z, .3)) * 1.15 * smoothstep(.024, .006, px) * (1. - im) + vec2(.8 * gb.x - .6 * gb.y, .6 * gb.x + .8 * gb.y) * (1. - .5 * im) * fFine;
-  texS += -(tt.xy / max(tt.z, .3)) * 1.9 * im;
+  vec2 texF = vec2(.8 * gb.x - .6 * gb.y, .6 * gb.x + .8 * gb.y) * (1. - .5 * im) * fFine;
+  vec2 texS = ga * 1.15 * smoothstep(.024, .006, px) * (1. - im) + texF;
+  texS += gt * 1.9 * im;
   slope += (micro * .45 + texS) * snowHere * rough;
   vec3 N = normalize(vec3(-slope.x, 1., -slope.y));
   float texA = mix(dot(texture(uSnowD, qa).rgb, vec3(.333)) / .39, dot(texture(uCrustD, qt).rgb, vec3(.333)) / .485, im);
@@ -438,7 +445,7 @@ void main() {
   s.spark = snowGlint(p, N, normalize(V + uSunDir), px) * smoothstep(7., 2.5, dist) * smoothstep(.012, .006, px) * (1. - .5 * max(deep, comp)) * 1.6;
   // Snow walls light each other, so a hollow loses far less light than it
   // loses sky, and the deepest puncture is no darker than a print's floor.
-  float occ = max(cav * mix(1., sl.w, .7) * (1. - .6 * trench), .32);
+  float occ = max(cav * mix(1., sl.w, .7) * (1. - .45 * trench), .32);
   s.ao = mix(occ / (1. - .75 * (1. - min(occ, 1.))), rimMap.g, rim);
   s.alb = snowAlb;
   if (rockAmt > .01) {
@@ -476,11 +483,11 @@ void main() {
   sh *= mix(step(-.05, ndl), smoothstep(-.14, .05, ndlM), s.snow);
   sh = min(sh, mix(1., rimMap.r, rim));
   // The sun on snow, in place of the shared cosine law (s.soft = 0 leaves
-  // that plain). The falloff has a smooth zero instead of a hard one and is
-  // steeper than the cosine: snow throws grazing light on forward, away from a
-  // camera that looks down on it, and its own roughness shades it. A grain or
-  // pit turned away from the sun keeps most of the light of the surface it
-  // sits in, which reaches it through the snow.
+  // that plain). The falloff has a smooth zero instead of a hard one and is a
+  // little softer than the cosine: level snow under a low sun is rough, and
+  // what the camera sees of it is mostly the sides of grains and ripples that
+  // face the sun. A grain or pit turned away from the sun keeps most of the
+  // light of the surface it sits in, which reaches it through the snow.
   s.soft = .3 * rim;
   vec2 lamS = .5 * (vec2(ndl, ndlM) + sqrt(vec2(ndl, ndlM) * vec2(ndl, ndlM) + .0025));
   vec2 difS = SNOW_SUN.y * pow(max(lamS, vec2(1e-4)), vec2(SNOW_SUN.x));
@@ -495,7 +502,7 @@ void main() {
   // direct light, not an addition to it: fully lit snow is left as it was.
   vec2 luv = (wp.xz - uShLitR.xy) * uShLitR.z;
   float lfade = smoothstep(0., .16, min(min(luv.x, luv.y), 1. - max(luv.x, luv.y)));
-  vec2 litN = vec2(textureLod(uShLit, luv, 2.).r, textureLod(uShLit, luv, 4.).r) * lfade;
+  vec2 litT = vec2(textureLod(uShLit, luv, 2.).r, textureLod(uShLit, luv, 4.).r), litN = litT * lfade;
   float fill = (SNOW_FILL * smoothstep(.35, .95, litN.x) + SNOW_FILLW * smoothstep(.15, .85, litN.y)) * min(occ, 1.) * s.snow;
   float d2 = direct * direct, f2 = fill * fill;
   float lightS = sqrt(sqrt(d2 * d2 + f2 * f2));
@@ -515,6 +522,14 @@ void main() {
   float nf = max(dot(s.N, normalize(vec3(-uSunDir.x, .55, -uSunDir.z))), 0.) - .46;
   float skyShared = .5 + .5 * s.N.y + .75 * nf, skySnow = .75 + .25 * s.N.y + .20 * nf;
   float ambK = mix(1., SNOW_SHADE * mix(1., max(up * up, .3), SNOW_FORM) * skySnow / max(skyShared, .12), inShade);
+  // The light in a shadow has a direction all the same: what casts the shadow
+  // stands on the sun's side and hides that part of the sky, so most of it
+  // comes from above and from the open side. Grain, crust and ripples show by
+  // it (the facets turned up and outward are lighter, those turned in under
+  // the obstruction darker), and so, more gently, do the walls of prints.
+  vec3 Lopen = normalize(vec3(-uSunDir.x, 1.1, -uSunDir.z));
+  float tilt = -dot(micro * (.45 * SNOW_GRAIN.x) + (texS - .7 * texF) * SNOW_GRAIN.y, Lopen.xz) * (snowHere * rough) + SNOW_GRAIN.z * dot(Nm - Nb, Lopen);
+  ambK *= 1. + clamp(tilt, -.55, .55) * inShade;
   // What it gets besides is the light of sunlit snow around it: little in a
   // wide shadow, a good deal on the floor of a trench cut into the ground (the
   // baked sky visibility is low there), whose other wall stands in the sun.
@@ -523,7 +538,11 @@ void main() {
   // Both measures come from the height data, so nothing here follows the
   // outline of a shadow.
   float cut = trench * (1. - smoothstep(.55, .75, sl.w)), rut = trench - cut;
-  float back = inShade * (1. - .8 * rut + SNOW_CUT * smoothstep(.3, .8, cut));
+  // (Whether it does is read from the map of sunlit ground: under the
+  // buttress the whole bank is in shade and the steps kicked into it get
+  // nothing.)
+  float litW = mix(1., smoothstep(.04, .40, litT.y), lfade);
+  float back = inShade * (1. - .6 * rut + SNOW_CUT * smoothstep(.3, .8, cut) * litW);
   // (shade() gives every snow shadow a flat 2 % of the sun; that is taken
   // back here, the light above stands in its place.)
   float hol = clamp((1. - cav * (1. - .5 * trench)) * 2.2, 0., 1.);
@@ -540,6 +559,10 @@ void main() {
   // either comes straight back white.
   vec3 albS = snowAlb * mix(vec3(1.), SNOW_DEEP, hol * (1. - .7 * sh));
   albS *= mix(vec3(1.), SNOW_DEEP * SNOW_DEEP, deep * (.3 + .4 * c1.x) * (1. - sh) * (1. - sh));
+  // Trodden snow is crushed and glazed: the sun comes back off its surface
+  // nearly as white as off loose snow, but the sky's light goes in deeper and
+  // comes out weaker and bluer. In shade the track is a dark blue band.
+  albS *= mix(vec3(1.), PACK_SHADE, im * inShade);
   s.alb += (albS - snowAlb) * s.snow;
   s.ao *= ambK;
   nearAdd *= albS * s.snow;
