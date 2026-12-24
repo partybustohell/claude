@@ -3,6 +3,7 @@ import { World, makeInput, TICK_RATE, TICK } from '../src/sim/world.js';
 import { compileScript, ReplayPlayer } from '../src/sim/replay.js';
 import { referenceScript } from '../src/dev/referenceScript.js';
 import { trackX, ROUTE } from '../src/sim/terrain.js';
+import { POSE } from '../src/sim/player.js';
 
 let failed = 0;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  (' + detail + ')' : ''}`); if (!ok) failed++; };
@@ -42,20 +43,33 @@ const hash = (w) => { const p = w.player; return [p.px, p.py, p.pz, p.headYaw, p
   const runRef = () => {
     const r = new Rig(), rp = new ReplayPlayer(compileScript(referenceScript, TICK_RATE));
     const marks = {};
-    let shadeExit = null;
+    // The film never shows the boots reaching the shade edge; it shows the edge sweeping down the
+    // frame between 13 and 14 s as the head comes up. So the check follows the ground at the centre
+    // of the view: shaded all the way up the bank, sunlit from about 13.4 s.
+    let shadeExit = null, litOnBank = 0, tick = 0;
+    const centreLit = (w) => {
+      const q = w.player.pose, T = w.terrain;
+      const cp = Math.cos(q[POSE.HPITCH]), sp = Math.sin(q[POSE.HPITCH]), cy = Math.cos(q[POSE.HYAW]), sy = Math.sin(q[POSE.HYAW]);
+      const d = [-sy * cp, sp, -cy * cp];
+      for (let t = 0.05; t < 40; t += 0.01) {
+        const x = q[POSE.CAM] + d[0] * t, y = q[POSE.CAM + 1] + d[1] * t, z = q[POSE.CAM + 2] + d[2] * t;
+        if (y < T.height(x, z)) return T.sunlit(x, y + 0.04, z);
+      }
+      return true;
+    };
     r.run(30, (i, w) => {
       rp.next(i);
       const p = w.player;
-      if (shadeExit === null && w.time > 6 && w.terrain.sunlit(p.px, w.terrain.height(p.px, p.pz) + 0.04, p.pz)) shadeExit = w.time;
+      if (w.time > 9 && w.time < 14.5 && shadeExit === null && tick++ % 3 === 0 && centreLit(w)) { if (w.time < 12.6) litOnBank++; else shadeExit = w.time; }
       for (const t of [4, 15, 29.5]) if (marks[t] === undefined && w.time >= t) marks[t] = p.pz;
     });
-    return { r, marks, shadeExit };
+    return { r, marks, shadeExit, litOnBank };
   };
   const a = runRef(), b = runRef();
   check('replay is deterministic', hash(a.r.w) === hash(b.r.w));
   const p = a.r.w.player;
   check('reference pass walks about 12 m', p.walked > 11 && p.walked < 14, `${p.walked.toFixed(2)} m`);
-  check('boots cross the shadow boundary near 13 s', a.shadeExit > 12 && a.shadeExit < 14.2, `${a.shadeExit.toFixed(2)} s`);
+  check('the bank is in shade and the shade edge passes the centre of the view near 13.4 s', a.litOnBank === 0 && a.shadeExit > 13.1 && a.shadeExit < 13.8, `${a.shadeExit === null ? 'never' : a.shadeExit.toFixed(2) + ' s'}, lit samples on the bank ${a.litOnBank}`);
   check('top of the step reached by 15 s', a.marks[15] < -5.5, `z=${a.marks[15].toFixed(2)}`);
   check('still short of the outcrop at 29.5 s', a.marks[29.5] > ROUTE.outcropZ + 2, `z=${a.marks[29.5].toFixed(2)}`);
   check('stays in the track', Math.abs(p.px - trackX(p.pz)) < 0.15);
