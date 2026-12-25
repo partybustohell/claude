@@ -274,6 +274,11 @@ async function main() {
     out.breathCycles = cyc;
     console.log(`      scheduled: ${ins.length} breaths, cycle ${mean(cyc).toFixed(2)} s mean (sd ${sd(cyc).toFixed(2)} s, ${f1((100 * sd(cyc)) / mean(cyc))} %), ${Math.min(...cyc).toFixed(2)}-${Math.max(...cyc).toFixed(2)} s`);
     console.log('      cycle lengths (s): ' + cyc.map((v) => v.toFixed(2)).join(' '));
+    // Cycles begun once the walker is under way (the first ones are a standing start's).
+    const walkCycles = (breaths) => { const t = breaths.filter((b) => b.kind === 'in').map((b) => b.t); return t.slice(1).map((v, i) => ({ t: t[i], d: v - t[i] })).filter((c) => c.t >= 5).map((c) => c.d); };
+    const wc = walkCycles(full.breaths);
+    out.breathWalk = { mean: mean(wc), sd: sd(wc), n: wc.length };
+    console.log(`      of them begun after 5 s (walking): ${wc.length}, cycle ${mean(wc).toFixed(2)} s mean (sd ${sd(wc).toFixed(2)} s)`);
 
     // ---------------------------------------------------------------- stems
     let stems = null;
@@ -368,15 +373,17 @@ async function main() {
         const r = await render({ seed: SEED + k }), m = measure(r.M, sr);
         const l = lull(m.wind, crest0), c = lee.length && open.length ? contrast(m) : NaN;
         const d = film ? Object.keys(m.oct).slice(1).map((b) => m.oct[b] - film.oct[b]) : [];
-        out.seeds.push({ seed: SEED + k, rms: m.rms, peak: m.peak, contrast: c, lull: l, trans: m.trans.length, transLate: late(m.trans), onsets: m.onsets.n, onsetsLate: late(m.onsets.list), wind: m.wind, octDiff: d, breath: m.breath.peaks.slice(0, 2) });
+        out.seeds.push({ seed: SEED + k, rms: m.rms, peak: m.peak, contrast: c, lull: l, trans: m.trans.length, transLate: late(m.trans), onsets: m.onsets.n, onsetsLate: late(m.onsets.list), wind: m.wind, octDiff: d, breath: m.breath.peaks.slice(0, 2), walkCycles: walkCycles(r.breaths) });
         console.log(`      seed ${String(SEED + k).padStart(3)}: RMS ${f1(m.rms)} dBFS, peak ${f1(dB(Math.max(peak(r.L), peak(r.R))))}, wind contrast ${f1(c)} dB, deepest 3 s on the crest ${l.t0}-${l.t1} s ${f1(l.depth)} dB, transients ${m.trans.length} (${late(m.trans)} after 15 s) / onsets ${m.onsets.n} (${late(m.onsets.list)})` + (film ? `, octaves ours - film ${d.map((v) => f1(v)).join(' ')}` : '') + `, breath ${m.breath.peaks.slice(0, 1).map((p) => `${p.lag.toFixed(2)} s (${p.r.toFixed(2)})`).join('') || 'no peak'}`);
       }
-      const all = [{ rms: ours.rms, contrast: out.contrast, lull: lo, trans: ours.trans.length, transLate: late(ours.trans), onsets: ours.onsets.n, onsetsLate: late(ours.onsets.list), octDiff: film ? Object.keys(ours.oct).slice(1).map((b) => ours.oct[b] - film.oct[b]) : [] }, ...out.seeds];
+      const all = [{ walkCycles: wc, rms: ours.rms, contrast: out.contrast, lull: lo, trans: ours.trans.length, transLate: late(ours.trans), onsets: ours.onsets.n, onsetsLate: late(ours.onsets.list), octDiff: film ? Object.keys(ours.oct).slice(1).map((b) => ours.oct[b] - film.oct[b]) : [] }, ...out.seeds];
       const span = (key, get = (s) => s[key]) => { const v = all.map(get); return `${f1(mean(v))} (${f1(Math.min(...v))}..${f1(Math.max(...v))})`; };
       console.log(`      over ${all.length} seeds, mean (range): RMS ${span('rms')} dBFS, wind contrast ${span('contrast')} dB, deepest 3 s on the crest ${span('lull', (s) => s.lull.depth)} dB`);
       console.log(`        3-9 kHz transients ${span('trans')}, of them after 15 s ${span('transLate')};  onsets ${span('onsets')}, after 15 s ${span('onsetsLate')}` + (film ? `;  film ${film.trans.length} / ${late(film.trans)} and ${film.onsets.n} / ${late(film.onsets.list)}` : ''));
       if (film) console.log(`        octaves ours - film, mean over the seeds: ${all[0].octDiff.map((_, i) => f1(mean(all.map((s) => s.octDiff[i])))).join(' ')}  (125 Hz .. 8 kHz)`);
-      out.seedMean = { rms: mean(all.map((s) => s.rms)), contrast: mean(all.map((s) => s.contrast)), lull: mean(all.map((s) => s.lull.depth)), trans: mean(all.map((s) => s.trans)), transLate: mean(all.map((s) => s.transLate)), onsets: mean(all.map((s) => s.onsets)), onsetsLate: mean(all.map((s) => s.onsetsLate)), octDiff: all[0].octDiff.map((_, i) => mean(all.map((s) => s.octDiff[i]))) };
+      const allCyc = all.flatMap((s) => s.walkCycles);
+      console.log(`        breathing while walking, as scheduled: ${allCyc.length} cycles, ${mean(allCyc).toFixed(2)} s mean (sd ${sd(allCyc).toFixed(2)} s, ${Math.min(...allCyc).toFixed(2)}-${Math.max(...allCyc).toFixed(2)} s); mean per seed ${Math.min(...all.map((s) => mean(s.walkCycles))).toFixed(2)}-${Math.max(...all.map((s) => mean(s.walkCycles))).toFixed(2)} s`);
+      out.seedMean = { breathWalk: mean(allCyc), breathWalkSd: sd(allCyc), rms: mean(all.map((s) => s.rms)), contrast: mean(all.map((s) => s.contrast)), lull: mean(all.map((s) => s.lull.depth)), trans: mean(all.map((s) => s.trans)), transLate: mean(all.map((s) => s.transLate)), onsets: mean(all.map((s) => s.onsets)), onsetsLate: mean(all.map((s) => s.onsetsLate)), octDiff: all[0].octDiff.map((_, i) => mean(all.map((s) => s.octDiff[i]))) };
     }
 
     out.events = full.events.map((e) => ({ t: e.t, type: e.type, comp: e.comp, depth: e.depth }));
