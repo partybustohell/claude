@@ -1012,7 +1012,7 @@ let DEM = null;
 //    to a floor that falls with distance, narrower on the pyramid's side so
 //    that the pyramid's west flank and the range beyond it stand.
 const CIRQUE = { floor: -800, foot: -240, top: 160, cut: 260, cx: -1050, cz: -1550, rx: 1900, rz: 1450 };
-const TROUGH = { x: -600, z: -170, dx: -0.961262, dz: -0.275637, floor: -850, fall: 0.12 };
+const TROUGH = { x: -600, z: -170, dx: -0.961262, dz: -0.275637, floor: -850, fall: 0.03 };
 export function basinSculpt(x, z, h) {
   const guard = sstep(300, 750, Math.hypot(x, z + 30));
   if (guard <= 0) return h;
@@ -1075,9 +1075,9 @@ const wedge = (W, x, z) => { // 0..1 inside a sector of a ring about the route
   if (z >= 0) return 0;
   const t = x / -z;
   if (t <= W.t0 || t >= W.t3) return 0;
-  const d = Math.hypot(x, z);
-  if (d <= W.d0 || d >= W.d3) return 0;
-  const a = Math.atan(t);
+  const dd = x * x + z * z;
+  if (dd <= W.d0 * W.d0 || dd >= W.d3 * W.d3) return 0;
+  const d = Math.sqrt(dd), a = Math.atan(t);
   return sstep(W.a0, W.a1, a) * (1 - sstep(W.a2, W.a3, a)) * sstep(W.d0, W.d1, d) * (1 - sstep(W.d2, W.d3, d));
 };
 for (const W of [BACK, BACK2, FOOT]) { W.t0 = Math.tan(W.a0); W.t3 = Math.tan(W.a3); }
@@ -1096,7 +1096,7 @@ const footSculpt = (x, z, h) => lowered(FOOT, x, z, h);
 //    the edge of the shadow has the outline wanted on the pyramid's face.
 const WALL = { az: 70 * DEG, az0: 66 * DEG, t0: 600, t1: 3700, back: 1.1 };
 const WALL_C = [-2600, -2300, -2000, -1750, -1575, -1445, -1360, -1165, -945, -860, -755, -600, -450];
-const WALL_H = [-200, 700, 980, 880, 895, 950, 885, 720, 610, 540, 535, 300, -200];
+const WALL_H = [-200, 600, 830, 740, 760, 820, 885, 800, 470, 220, 150, 0, -200];
 const WALL_LX = Math.sin(WALL.az), WALL_LZ = -Math.cos(WALL.az), WALL_M0 = -Math.tan(WALL.az - WALL.az0), WALL_M1 = 0.18 * WALL_M0;
 function wallSculpt(x, z, h) {
   const t = x * WALL_LX + z * WALL_LZ; // along the crest
@@ -1130,11 +1130,16 @@ function rangeLayer(g, R) {
   const j0 = Math.max(0, Math.floor((-R.s * S.d3 * Math.cos(b1) - g.z0) / c)), j1 = Math.min(n - 1, Math.ceil((-R.s * S.d0 * Math.cos(b0) - g.z0) / c));
   const w = i1 - i0 + 1, T = new Float32Array(w * Math.max(j1 - j0 + 1, 0)), M = new Float32Array(T.length);
   const t0 = Math.tan(b0), t1 = Math.tan(b1);
-  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-    const x = g.x0 + i * c, z = g.z0 + j * c, t = x / -z;
-    if (t <= t0 || t >= t1) continue;
-    const d = Math.hypot(x, z) / R.s;
-    if (d <= S.d0 || d >= S.d3) continue;
+  const q0 = (R.s * S.d0) ** 2, q3 = (R.s * S.d3) ** 2;
+  for (let j = j0; j <= j1; j++) {
+    const z = g.z0 + j * c;
+    if (z >= 0) continue;
+    // only the cells of the row between the sector's two bearings
+    const ia = Math.max(i0, Math.floor((-z * t0 - g.x0) / c)), ib = Math.min(i1, Math.ceil((-z * t1 - g.x0) / c));
+    for (let i = ia; i <= ib; i++) {
+    const x = g.x0 + i * c, t = x / -z, dd = x * x + z * z;
+    if (t <= t0 || t >= t1 || dd <= q0 || dd >= q3) continue;
+    const d = Math.sqrt(dd) / R.s;
     let a = Math.atan(t) - R.rot;
     if (R.am) a = 2 * R.am - a;
     const xs = d * Math.sin(a), zs = -d * Math.cos(a); // the same point of the surveyed massif
@@ -1143,6 +1148,7 @@ function rangeLayer(g, R) {
     const o = (j - j0) * w + i - i0;
     T[o] = R.s * R.hs * ((H[k] * (1 - fx) + H[k + 1] * fx) * (1 - fz) + (H[k + n] * (1 - fx) + H[k + n + 1] * fx) * fz);
     M[o] = sstep(S.a0, S.a1, a) * (1 - sstep(S.a2, S.a3, a)) * sstep(S.d0, S.d1, d) * (1 - sstep(S.d2, S.d3, d));
+    }
   }
   return () => {
     for (let j = j0; j <= j1; j++) for (let i = i0, k = j * n + i0, o = (j - j0) * w; i <= i1; i++, k++, o++) if (T[o] > H[k]) H[k] += M[o] * (T[o] - H[k]);
@@ -1155,14 +1161,26 @@ function sculptGrid(g) {
     const j0 = Math.max(0, Math.floor((z0 - g.z0) / g.cell)), j1 = Math.min(g.n - 1, Math.ceil((z1 - g.z0) / g.cell));
     for (let j = j0; j <= j1; j++) for (let i = i0, k = j * g.n + i0; i <= i1; i++, k++) H[k] = fn(g.x0 + i * g.cell, g.z0 + j * g.cell, H[k]);
   };
+  // The same over a sector of a ring about the route: of each row only the cells between its two bearings.
+  const eachIn = (W, fn) => {
+    const lo = Math.min(W.a0, 0) < 0 ? W.d3 : W.d0, hi = Math.max(W.a3, 0) > 0 ? W.d3 : W.d0;
+    const x0 = lo * Math.sin(W.a0), x1 = hi * Math.sin(W.a3), z0 = -W.d3 * (W.a0 < 0 && W.a3 > 0 ? 1 : Math.max(Math.cos(W.a0), Math.cos(W.a3))), z1 = -W.d0 * Math.min(Math.cos(W.a0), Math.cos(W.a3));
+    const j0 = Math.max(0, Math.floor((z0 - g.z0) / g.cell)), j1 = Math.min(g.n - 1, Math.ceil((z1 - g.z0) / g.cell));
+    for (let j = j0; j <= j1; j++) {
+      const z = g.z0 + j * g.cell;
+      if (z >= 0) continue;
+      const i0 = Math.max(0, Math.floor((Math.max(x0, -z * W.t0) - g.x0) / g.cell)), i1 = Math.min(g.n - 1, Math.ceil((Math.min(x1, -z * W.t3) - g.x0) / g.cell));
+      for (let i = i0, k = j * g.n + i0; i <= i1; i++, k++) H[k] = fn(g.x0 + i * g.cell, z, H[k]);
+    }
+  };
   const setRanges = RANGES.map((R) => rangeLayer(g, R)); // they read the surveyed heights, before the trough is cut through them
   each(-10200, 900, -5400, 2400, basinSculpt);
-  each(FOOT.d3 * Math.sin(FOOT.a0), FOOT.d0 * Math.sin(FOOT.a3), -FOOT.d3 * Math.cos(FOOT.a3), -FOOT.d0 * Math.cos(FOOT.a0), footSculpt);
+  eachIn(FOOT, footSculpt);
   for (const set of setRanges) set();
   each(SHOULDER.x - SHOULDER.r, HORN.x + HORN.r1, HORN.z - HORN.r1, SHOULDER.z + SHOULDER.r, peakSculpt);
   each(CRAGTOP.x - CRAGTOP.r1, CRAGTOP.x + CRAGTOP.r1, CRAGTOP.z - CRAGTOP.r1, CRAGTOP.z + CRAGTOP.r1, cragSculpt);
-  each(BACK.d0 * Math.sin(BACK.a0), BACK.d3 * Math.sin(BACK.a3), -BACK.d3 * Math.cos(BACK.a0), -BACK.d0 * Math.cos(BACK.a3), backSculpt);
-  each(BACK2.d0 * Math.sin(BACK2.a0), BACK2.d3 * Math.sin(BACK2.a3), -BACK2.d3 * Math.cos(BACK2.a0), -BACK2.d0 * Math.cos(BACK2.a3), back2Sculpt);
+  eachIn(BACK, backSculpt);
+  eachIn(BACK2, back2Sculpt);
   each(WALL.t0 * WALL_LX - 100, WALL.t1 * WALL_LX + 900, WALL.t1 * WALL_LZ - 200, WALL.t0 * WALL_LZ + 1000, wallSculpt);
 }
 export function setDem(d) {

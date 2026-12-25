@@ -150,15 +150,15 @@ vec3 hazeColor(vec3 d) {
 // valley layer lies mostly in the mountains' shadow under this low sun and is
 // lit from above: a deep blue-grey, paler and greyer where the sun gets into it.
 // That holds for a look down into the basin. A long sight line along the
-// valley leaves the mountains' shadow: kilometres off the layer lies open to
-// the sky and to the sun, and what the path gathers there is pale, and warm
-// where it is sunlit (HAZE_VAL_FAR*). So the layer's colour goes from the
-// near pair to the far pair with the length of the path.
+// valley gathers the layer over kilometres, most of it still in shadow: the
+// reference film's valley is a greyer, less blue grey at its far end and
+// hardly lighter, sunlit or not (HAZE_VAL_FAR*). So the layer's colour goes
+// from the near pair to the far pair with the length of the path.
 const float HAZE_A = 1. / 9000.;  // extinction of the clear air at 1040 m below the crest, 1/m
 const float HAZE_H = 300.;        // e-folding height of the valley layer, m
 const float HAZE_K = 3.2e-5;      // its extinction at the crest, 1/m
 const vec3 HAZE_VAL = vec3(.134, .193, .272), HAZE_VAL_SUN = vec3(.172, .230, .308);
-const vec3 HAZE_VAL_FAR = vec3(.172, .222, .284), HAZE_VAL_FAR_SUN = vec3(.240, .275, .318);
+const vec3 HAZE_VAL_FAR = vec3(.135, .182, .242), HAZE_VAL_FAR_SUN = vec3(.155, .196, .250);
 vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
   vec3 v = wp - cam;
   float dist = max(length(v), 1e-4);
@@ -170,7 +170,7 @@ vec3 applyHaze(vec3 col, vec3 wp, vec3 cam, float lit) {
   float u = clamp(v.y * (1. / HAZE_H), -12., 12.);
   float tv = dist * HAZE_K * (abs(u) > 1e-3 ? (1. - exp(-u)) / u : 1.);
   float t = 1. - exp(-(ta + tv));
-  float along = smoothstep(1600., 8000., dist);
+  float along = smoothstep(1000., 6000., dist);
   lit = clamp(lit, 0., 1.);
   lit *= lit * lit;
   vec3 hz = mix(vec3(.075, .150, .270), hazeColor(d), lit);
