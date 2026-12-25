@@ -13,6 +13,7 @@ import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs';
+import { dB, f1, fromB64, readWav, writeWav, fft, BANDS, octaves, rms, peak, biquad, aWeight, band, envelope, median, mean, sd, mono } from './lib/audio-dsp.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -25,136 +26,6 @@ const REF = opt('ref', '');
 const PORT = 5198;
 const URL_BASE = opt('url', '');
 const QUICK = args.includes('--quick');
-
-// ---- signal helpers ------------------------------------------------------------------------
-
-const dB = (v) => 20 * Math.log10(v + 1e-12);
-const f1 = (v) => (Math.round(v * 10) / 10).toFixed(1);
-
-function fromB64(s) { const b = Buffer.from(s, 'base64'); return new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4).slice(); }
-
-function readWav(file) {
-  const b = fs.readFileSync(file);
-  let o = 12, fmt = null, data = null;
-  while (o < b.length - 8) {
-    const id = b.toString('ascii', o, o + 4), sz = b.readUInt32LE(o + 4);
-    if (id === 'fmt ') fmt = { format: b.readUInt16LE(o + 8), ch: b.readUInt16LE(o + 10), sr: b.readUInt32LE(o + 12), bits: b.readUInt16LE(o + 22) };
-    if (id === 'data') data = b.subarray(o + 8, Math.min(b.length, o + 8 + sz));
-    o += 8 + sz + (sz & 1);
-  }
-  const bytes = fmt.bits / 8, n = Math.floor(data.length / bytes / fmt.ch), x = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    let s = 0;
-    for (let c = 0; c < fmt.ch; c++) { const p = (i * fmt.ch + c) * bytes; s += fmt.bits === 16 ? data.readInt16LE(p) / 32768 : fmt.format === 3 ? data.readFloatLE(p) : data.readInt32LE(p) / 2147483648; }
-    x[i] = s / fmt.ch;
-  }
-  return { sr: fmt.sr, x };
-}
-
-function writeWav(file, chans, sr) {
-  const n = chans[0].length, ch = chans.length, b = Buffer.alloc(44 + n * ch * 2);
-  b.write('RIFF', 0); b.writeUInt32LE(36 + n * ch * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
-  b.writeUInt16LE(1, 20); b.writeUInt16LE(ch, 22); b.writeUInt32LE(sr, 24); b.writeUInt32LE(sr * ch * 2, 28);
-  b.writeUInt16LE(ch * 2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * ch * 2, 40);
-  for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(chans[c][i] * 32767))), 44 + (i * ch + c) * 2);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, b);
-}
-
-function fft(re, im) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = (-2 * Math.PI) / len, wr = Math.cos(ang), wi = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let cr = 1, ci = 0;
-      for (let k = 0; k < len / 2; k++) {
-        const a = i + k, b = i + k + len / 2, xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
-        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
-        const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
-      }
-    }
-  }
-}
-
-const BANDS = [63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-
-// Welch power spectrum summed into octave bands, dB re full scale.
-function octaves(x, sr, t0 = 0, t1 = Infinity) {
-  const N = 4096, hop = 2048, a = Math.max(0, Math.floor(t0 * sr)), b = Math.min(x.length, Math.floor(t1 * sr));
-  const win = new Float64Array(N); let ws = 0;
-  for (let i = 0; i < N; i++) { win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N); ws += win[i] * win[i]; }
-  const psd = new Float64Array(N / 2); let frames = 0;
-  for (let s = a; s + N <= b; s += hop) {
-    const re = new Float64Array(N), im = new Float64Array(N);
-    for (let i = 0; i < N; i++) re[i] = x[s + i] * win[i];
-    fft(re, im);
-    for (let k = 0; k < N / 2; k++) psd[k] += re[k] * re[k] + im[k] * im[k];
-    frames++;
-  }
-  let cn = 0, cd = 0;
-  for (let k = 1; k < N / 2; k++) { cn += psd[k] * k * sr / N; cd += psd[k]; }
-  const out = { centroid: cn / (cd + 1e-30) };
-  for (const fc of BANDS) {
-    let p = 0;
-    for (let k = 1; k < N / 2; k++) { const f = (k * sr) / N; if (f >= fc / Math.SQRT2 && f < fc * Math.SQRT2) p += psd[k]; }
-    out[fc] = 10 * Math.log10((2 * p) / (frames * ws * N) + 1e-20);
-  }
-  return out;
-}
-
-function rms(x, sr, t0 = 0, t1 = Infinity) {
-  const a = Math.max(0, Math.floor(t0 * sr)), b = Math.min(x.length, Math.floor(t1 * sr));
-  let s = 0;
-  for (let i = a; i < b; i++) s += x[i] * x[i];
-  return Math.sqrt(s / Math.max(1, b - a));
-}
-
-function peak(x) { let p = 0; for (let i = 0; i < x.length; i++) { const v = Math.abs(x[i]); if (v > p) p = v; } return p; }
-
-function biquad(x, type, f, q, sr) {
-  const w = (2 * Math.PI * f) / sr, c = Math.cos(w), al = Math.sin(w) / (2 * q);
-  let b0, b1, b2;
-  if (type === 'hp') { b0 = (1 + c) / 2; b1 = -(1 + c); b2 = b0; } else if (type === 'lp') { b0 = (1 - c) / 2; b1 = 1 - c; b2 = b0; } else { b0 = al; b1 = 0; b2 = -al; }
-  const a0 = 1 + al, a1 = -2 * c, a2 = 1 - al, y = new Float32Array(x.length);
-  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-  for (let i = 0; i < x.length; i++) { const v = (b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0; x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v; }
-  return y;
-}
-
-// IEC 61672 A-weighting as six first-order sections (bilinear transform), normalised to 0 dB at 1 kHz.
-const aGain = {};
-function aWeight(x, sr, raw = false) {
-  const y = Float32Array.from(x);
-  const section = (fc, high) => {
-    const k = Math.tan((Math.PI * fc) / sr), a1 = (k - 1) / (k + 1), b0 = high ? 1 / (k + 1) : k / (k + 1), b1 = high ? -b0 : b0;
-    let x1 = 0, y1 = 0;
-    for (let i = 0; i < y.length; i++) { const v = b0 * y[i] + b1 * x1 - a1 * y1; x1 = y[i]; y1 = v; y[i] = v; }
-  };
-  section(20.6, true); section(20.6, true); section(107.7, true); section(737.9, true); section(12194, false); section(12194, false);
-  if (raw) return y;
-  if (!aGain[sr]) {
-    const tone = new Float32Array(sr);
-    for (let i = 0; i < sr; i++) tone[i] = Math.sin((2 * Math.PI * 1000 * i) / sr);
-    aGain[sr] = rms(tone, sr, 0.5, 1) / rms(aWeight(tone, sr, true), sr, 0.5, 1);
-  }
-  for (let i = 0; i < y.length; i++) y[i] *= aGain[sr];
-  return y;
-}
-
-const band = (x, lo, hi, sr) => biquad(biquad(biquad(biquad(x, 'hp', lo, 0.707, sr), 'hp', lo, 0.707, sr), 'lp', hi, 0.707, sr), 'lp', hi, 0.707, sr);
-
-// RMS envelope with a hop of `ms` milliseconds.
-function envelope(x, sr, ms) {
-  const w = Math.max(1, Math.floor((sr * ms) / 1000)), n = Math.floor(x.length / w), e = new Float32Array(n);
-  for (let i = 0; i < n; i++) { let s = 0; for (let j = 0; j < w; j++) { const v = x[i * w + j]; s += v * v; } e[i] = Math.sqrt(s / w); }
-  return e;
-}
-
-const median = (a) => { const s = Array.from(a).sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : 0; };
-const mean = (a) => a.reduce((p, q) => p + q, 0) / Math.max(1, a.length);
-const sd = (a) => { const m = mean(a); return Math.sqrt(mean(a.map((v) => (v - m) * (v - m)))); };
-const mono = (r) => { const m = new Float32Array(r.L.length); for (let i = 0; i < m.length; i++) m[i] = 0.5 * (r.L[i] + r.R[i]); return m; };
 
 // ---- harness -------------------------------------------------------------------------------
 
@@ -234,9 +105,20 @@ async function main() {
       rows.push({ t: e.t, comp: e.comp, rock: e.rock, kick: !!e.kick, floor: dB(pkIn(hf)) - dB(floor), prior, crowded, lvl: dB(pkIn(hf)) });
     }
     for (const r of rows) console.log(`      step ${r.t.toFixed(2).padStart(5)} s  comp ${r.comp.toFixed(2)}${r.rock > 0.5 ? ' rock' : r.kick ? ' kick' : '     '}  5 ms crunch-band peak ${f1(r.lvl).padStart(6)} dBFS  +${f1(r.floor).padStart(4)} dB over the wind bed, +${f1(r.prior).padStart(4)} dB over the preceding 250 ms${r.crowded ? ' (another contact still sounding)' : ''}`);
-    const fl = rows.map((r) => r.floor), pr = rows.filter((r) => !r.crowded).map((r) => r.prior);
-    check('every footstep stands clear of the wind bed', Math.min(...fl) > 8, `${rows.length} steps, crunch-band transient +${f1(Math.min(...fl))}..+${f1(Math.max(...fl))} dB over the wind bed (median +${f1(median(fl))} dB)`);
-    check('every footstep cuts through what precedes it', Math.min(...pr) > 6, `+${f1(Math.min(...pr))}..+${f1(Math.max(...pr))} dB over the 250 ms before (median +${f1(median(pr))} dB, ${pr.length} steps with no other contact in the previous 0.65 s)`);
+    // The wind bed now carries the film's level and spectrum (it used to be some 10 dB quieter above
+    // 1 kHz), and in the film footfalls stand clear of it beside the buttress and sink towards it on
+    // the open crest. So: every step in shelter (the scene holds wind = 0.3 from 8.2 to 13 s) must
+    // stand more than 8 dB clear, as before; in the open the steps must stay above the bed, most of
+    // them clearly. (This check used to ask for 8 dB from every step, wherever it fell.)
+    const inLee = (r) => r.t >= 8.2 && r.t <= 13, inOpen = (r) => r.t < 7 || r.t > 14.2;
+    const lee = rows.filter(inLee).map((r) => r.floor), open = rows.filter(inOpen).map((r) => r.floor);
+    const pr = rows.filter((r) => !r.crowded).map((r) => r.prior), prLee = rows.filter((r) => !r.crowded && inLee(r)).map((r) => r.prior), prOpen = rows.filter((r) => !r.crowded && inOpen(r)).map((r) => r.prior);
+    check('footsteps stand clear of the wind in shelter and stay above it in the open', Math.min(...lee) > 8 && median(open) > 7 && Math.min(...open) > 2,
+      `crunch-band transient over the wind bed: in shelter +${f1(Math.min(...lee))}..+${f1(Math.max(...lee))} dB (${lee.length} steps); in the open +${f1(Math.min(...open))}..+${f1(Math.max(...open))} dB, median +${f1(median(open))} dB (${open.length} steps)`);
+    // Same split as above (it used to ask 6 dB of every step): 6 dB from every step in shelter; in
+    // the open, where the wind itself is what precedes a step, 8 dB from the typical step and none lost.
+    check('every footstep cuts through what precedes it', Math.min(...prLee) > 6 && median(prOpen) > 8 && Math.min(...prOpen) > 3,
+      `over the 250 ms before: in shelter +${f1(Math.min(...prLee))}..+${f1(Math.max(...prLee))} dB; in the open +${f1(Math.min(...prOpen))}..+${f1(Math.max(...prOpen))} dB, median +${f1(median(prOpen))} dB (${pr.length} steps with no other contact in the previous 0.65 s)`);
 
     // Fall inside the scene: the game fades to black over 0.3 s, so the whole mix must be gone with it.
     const fallT = full.events.find((e) => e.type === 'fall').t;
@@ -353,15 +235,31 @@ async function main() {
       console.log('\n== wind bed alone: wind = 1 (0-20 s), 0.3 (20-40 s), 1 (40-60 s) ==');
       const wind = await render({ script: 'windAB', mix: { breath: 0, foley: 0, slide: 0 } });
       const wA = dB(rms(wind.M, sr, 4, 19.5)), wB = dB(rms(wind.M, sr, 23, 39.5)), wC = dB(rms(wind.M, sr, 43, 59.5));
-      const oA = octaves(wind.M, sr, 4, 19.5), oB = octaves(wind.M, sr, 23, 39.5);
+      // The open bed has lulls in it; its tone and level are read from the longest stretch without one.
+      const lulls = (wind.lulls || []).map((l) => [l.t - 0.5, l.t + l.fall + l.hold + l.rise + 1]);
+      let clear = [4, 4];
+      for (const [a, b] of [[4, 19.5], [43, 59.5]]) {
+        const cuts = [a, ...lulls.filter(([p, q]) => q > a && p < b).flatMap(([p, q]) => [Math.max(a, p), Math.min(b, q)]), b];
+        for (let i = 0; i + 1 < cuts.length; i += 2) if (cuts[i + 1] - cuts[i] > clear[1] - clear[0]) clear = [cuts[i], cuts[i + 1]];
+      }
+      const oA = octaves(wind.M, sr, clear[0], clear[1]), oB = octaves(wind.M, sr, 23, 39.5);
+      const secs = (t0, t1) => { const x = band(wind.M, 60, 300, sr), v = []; for (let t = t0; t + 1 <= t1; t++) v.push(dB(rms(x, sr, t, t + 1))); return v; };
+      const lowOpen = median(secs(clear[0], clear[1])), lowLee = median(secs(23, 39.5));
+      console.log(`      lulls at ${(wind.lulls || []).map((l) => l.t.toFixed(1) + ' s').join(', ') || 'none'}; open bed read over ${clear[0].toFixed(1)}-${clear[1].toFixed(1)} s`);
+      console.log(`      60-300 Hz, median of 1 s levels: exposed ${f1(lowOpen)} dB, sheltered ${f1(lowLee)} dB`);
       console.log(`      RMS: exposed ${f1(wA)} dBFS, sheltered ${f1(wB)} dBFS, exposed again ${f1(wC)} dBFS`);
       console.log('      octave bands  ' + BANDS.map((b) => String(b).padStart(6)).join(''));
       console.log('      exposed       ' + BANDS.map((b) => f1(oA[b]).padStart(6)).join(''));
       console.log('      sheltered     ' + BANDS.map((b) => f1(oB[b]).padStart(6)).join(''));
       console.log(`      spectral centroid: exposed ${Math.round(oA.centroid)} Hz, sheltered ${Math.round(oB.centroid)} Hz`);
       console.log('      0.5 s RMS through the change at 20 s: ' + Array.from({ length: 10 }, (_, k) => f1(dB(rms(wind.M, sr, 19 + k * 0.5, 19.5 + k * 0.5)))).join(' '));
-      check('wind drops at least 6 dB in the lee', (wA + wC) / 2 - wB >= 6, `${f1((wA + wC) / 2 - wB)} dB quieter at wind = 0.3`);
-      check('wind is darker in the lee', oB.centroid < oA.centroid * 0.85 && oA[4000] - oB[4000] > oA[250] - oB[250] + 3, `4 kHz band falls ${f1(oA[4000] - oB[4000])} dB against ${f1(oA[250] - oB[250])} dB at 250 Hz`);
+      // Both checks used to hold the old mix: "drops at least 6 dB" (it dropped 11; the film's wind
+      // band is about 4.5 dB quieter beside the buttress) and "darker" as a centroid 15 % lower with
+      // 4 kHz falling 3 dB more than 250 Hz (in the film the roar and the top both fall further than
+      // the middle: about 5.5 dB at 63-125 Hz, 3.4 dB at 500 Hz-2 kHz, 5 to 7.5 dB at 4-8 kHz).
+      check('wind softens in the lee by about the film\'s 4.5 dB', lowOpen - lowLee >= 2.5 && lowOpen - lowLee <= 7.5, `${f1(lowOpen - lowLee)} dB quieter in 60-300 Hz at wind = 0.3 (full band, lulls included: ${f1((wA + wC) / 2 - wB)} dB)`);
+      const fallAt = (b) => oA[b] - oB[b], midFall = (fallAt(500) + fallAt(1000) + fallAt(2000)) / 3;
+      check('in the lee the top of the bed falls further than its middle', (fallAt(4000) + fallAt(8000)) / 2 > midFall + 1, `4-8 kHz falls ${f1((fallAt(4000) + fallAt(8000)) / 2)} dB, 500 Hz-2 kHz ${f1(midFall)} dB, 63-125 Hz ${f1((fallAt(63) + fallAt(125)) / 2)} dB`);
       // Gust modulation must not repeat: autocorrelation of the 100 ms level envelope of 90 s of
       // open-crest wind, lags 2-30 s.
       const wl = await render({ script: 'windLong', mix: { breath: 0, foley: 0, slide: 0 } });
@@ -398,7 +296,9 @@ async function main() {
       const heardRest = segs.filter((x) => x.t > 3 && x.t < 60), heardWork = segs.filter((x) => x.t > 70 && x.t < 119);
       console.log(`      heard: rest ${heardRest.length} breaths (${f1((heardRest.length / 2 / 57) * 60)} cycles/min), length ${Math.min(...heardRest.map((x) => x.dur)).toFixed(2)}-${Math.max(...heardRest.map((x) => x.dur)).toFixed(2)} s, peaks ${f1(dB(Math.min(...heardRest.map((x) => x.pk))))}..${f1(dB(Math.max(...heardRest.map((x) => x.pk))))} dBFS`);
       console.log(`             work ${heardWork.length} breaths (${f1((heardWork.length / 2 / 49) * 60)} cycles/min), length ${Math.min(...heardWork.map((x) => x.dur)).toFixed(2)}-${Math.max(...heardWork.map((x) => x.dur)).toFixed(2)} s, peaks ${f1(dB(Math.min(...heardWork.map((x) => x.pk))))}..${f1(dB(Math.max(...heardWork.map((x) => x.pk))))} dBFS`);
-      check('breathing rate follows exertion', Math.abs(60 / mean(rest) - 16) < 3 && Math.abs(60 / mean(work) - 34) < 4.5, `${f1(60 / mean(rest))} /min at rest, ${f1(60 / mean(work))} /min working`);
+      // Was: 16 /min at rest and 34 /min working. The film's breath-like swells come every 2.5 s
+      // while walking, so the working rate now levels off there.
+      check('breathing is slower at rest and near one breath in 2.5 s working', Math.abs(60 / mean(rest) - 16) < 3 && Math.abs(mean(work) - 2.5) < 0.35 && mean(rest) > mean(work) + 0.6, `${f1(60 / mean(rest))} /min at rest (cycle ${mean(rest).toFixed(2)} s), ${f1(60 / mean(work))} /min working (cycle ${mean(work).toFixed(2)} s)`);
       check('breath cycles vary', sd(rest) / mean(rest) > 0.05 && sd(work) / mean(work) > 0.05 && new Set(rest.map((v) => v.toFixed(3))).size >= rest.length - 1, `cycle length sd ${f1((100 * sd(rest)) / mean(rest))} % at rest, ${f1((100 * sd(work)) / mean(work))} % working`);
       check('every scheduled breath is audible', Math.abs(segs.length - br.breaths.length) <= 2, `${segs.length} heard / ${br.breaths.length} scheduled`);
       const bRest = dB(rms(br.M, sr, 3, 60)), bWork = dB(rms(br.M, sr, 70, 120));
@@ -420,8 +320,14 @@ async function main() {
       const flat = levels(wl.M, br.M, foley.M), aw = levels(aWeight(wl.M, sr), aWeight(br.M, sr), aWeight(foley.M, sr));
       console.log(`      unweighted: wind bed ${f1(flat.wind)} dBFS; breaths ${f1(flat.rest)} dBFS (rest) / ${f1(flat.work)} dBFS (working); footsteps ${f1(flat.stepPk)} dBFS`);
       console.log(`      A-weighted: wind bed ${f1(aw.wind)} dB;   breaths ${f1(aw.rest)} dB (rest) / ${f1(aw.work)} dB (working); footsteps ${f1(aw.stepPk)} dB`);
-      check('wind sits below breathing and footsteps', flat.rest - flat.wind > -1.5 && flat.work - flat.wind > 2 && flat.stepPk - flat.wind > 4 && aw.rest - aw.wind > 3 && aw.work - aw.wind > 6 && aw.stepPk - aw.wind > 8,
-        `over the wind bed: breath +${f1(flat.rest - flat.wind)} / +${f1(flat.work - flat.wind)} dB, footsteps +${f1(flat.stepPk - flat.wind)} dB unweighted; breath +${f1(aw.rest - aw.wind)} / +${f1(aw.work - aw.wind)} dB, footsteps +${f1(aw.stepPk - aw.wind)} dB A-weighted`);
+      // Was 'wind sits below breathing and footsteps' (breath 6 dB and steps 8 dB over the bed,
+      // A-weighted). The film is the other way round: wind is the bed, the breath a residual on it,
+      // contacts the only thing that stands over it. A-weighted, against the open-crest bed: the body
+      // of a working breath within 8 dB below and 2 dB above, a resting one 3 to 14 dB below, the
+      // typical footstep peak more than 3 dB above.
+      const sgn = (v) => (v >= 0 ? '+' : '') + f1(v);
+      check('breath rides on the wind without burying it; footsteps stand over it', aw.work - aw.wind > -8 && aw.work - aw.wind < 2 && aw.rest - aw.wind > -14 && aw.rest - aw.wind < -3 && aw.stepPk - aw.wind > 3,
+        `against the wind bed: breath ${sgn(flat.rest - flat.wind)} / ${sgn(flat.work - flat.wind)} dB, footsteps ${sgn(flat.stepPk - flat.wind)} dB unweighted; breath ${sgn(aw.rest - aw.wind)} / ${sgn(aw.work - aw.wind)} dB, footsteps ${sgn(aw.stepPk - aw.wind)} dB A-weighted`);
 
       // -------------------------------------------------------------- against the film
       console.log('\n== walking scene (30 s, wind = 1) against the reference soundtrack ==');
@@ -464,7 +370,8 @@ async function main() {
       for (let i = 0; i < man.M.length; i++) if (!Number.isFinite(man.M[i])) mbad++;
       const mhf = envelope(band(man.M, 1000, 7000, sr), sr, 5);
       const at = (t) => dB(Math.max(...mhf.subarray(Math.floor(t / 0.005), Math.floor(t / 0.005) + 30))) - dB(median(mhf.subarray(Math.floor(t / 0.005) - 90, Math.floor(t / 0.005) - 4)));
-      check('manual clock renders the same scene', mbad === 0 && at(1.5) > 10 && at(3.0) > 10 && man.breaths.length >= 4, `step +${f1(at(1.5))} dB, axe +${f1(at(3.0))} dB over the bed, ${man.breaths.length} breaths, RMS ${f1(dB(rms(man.M, sr, 1, 6)))} dBFS`);
+      // (The step and the axe had to stand 10 dB over the bed; with the film's wind 5 dB shows they are there.)
+      check('manual clock renders the same scene', mbad === 0 && at(1.5) > 5 && at(3.0) > 5 && man.breaths.length >= 4, `step +${f1(at(1.5))} dB, axe +${f1(at(3.0))} dB over the bed, ${man.breaths.length} breaths, RMS ${f1(dB(rms(man.M, sr, 1, 6)))} dBFS`);
     }
 
     // Same scene at 48 kHz, the other common device rate.

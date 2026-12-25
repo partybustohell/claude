@@ -102,6 +102,7 @@ which is not a dependency of the game: `npm i -D playwright && npx playwright in
 | `npm test` | 36 headless checks on the simulation: replay determinism and timing, stopping mid-route, looking sideways while walking, slip and axe arrest, fall and reset, restart, completing the traverse, axe reach limit, and that a planted foot never moves between ticks. |
 | `node tools/livetest.mjs` | 8 checks in a real browser page: replay on load, live input taking over, mouse look, audio start, walking, restart, replay key, no page or WebGL errors. |
 | `node tools/audio-test.mjs --quick` | Offline renders of the audio engine with level, spectrum and timing checks. |
+| `node tools/audio-pass.mjs --ref <wav>` | The soundtrack of the 30 s reference pass, rendered offline from the simulation's own events and state (same seed, same schedule; samples equal to within about one 16-bit step), written as WAV with wind, breath and contact stems, and measured against a reference recording: band levels per second, exposed against sheltered wind, lulls, octave spectrum, transient counts, one sound per contact event, breathing period, peak, DC, clicks, stereo image, fade-in. `--seeds <n>` adds the spread over more seeds, since the game itself is unseeded. |
 | `npm run perf` | Frame-time statistics of the reference pass in real time. |
 
 ## Measured performance
