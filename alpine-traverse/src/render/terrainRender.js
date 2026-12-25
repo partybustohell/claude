@@ -184,7 +184,7 @@ const float FAR_SOFT = .5;
 const vec2 SNOW_CAP = vec2(700., 980.);
 const vec4 SNOW_PAT = vec4(1.0, .60, .55, 2.2);
 const vec4 SNOW_WANT = vec4(.07, .38, .16, .06);
-const float SNOW_FOOT = .20;
+const float SNOW_FOOT = .14;
 // Rock facets below the resolution of the elevation data: each cell of a
 // jittered 3-D lattice is one planar facet, so the pattern keeps its
 // proportions on faces of any steepness. p in cell units. tl: the facet's own
@@ -862,7 +862,7 @@ void main() {
   vec2 lp = vec2(.8 * wp.x + .6 * wp.z, .8 * wp.z - .6 * wp.x) + n0 * vec2(70., -50.) + n1 * vec2(-22., 18.);
   float bedc = wp.y - .30 * wp.x + .18 * wp.z + 34. * n0 + 10. * n1;
   float fm = smoothstep(10., 5., px);
-  float pat = SNOW_PAT.y * (vnoise3(vec3(lp.x / 60., bedc / 11., lp.y / 60.) + 7.) - .5);
+  float pat = SNOW_PAT.y * (vnoise3(vec3(lp.x / 58., bedc / 18., lp.y / 58.) + 7.) - .5);
   if (fm > 0.) pat += .7 * fm * (vnoise3(vec3(lp.x / 23., bedc / 9.5, lp.y / 23.) + 31.) - .5);
   pat += SNOW_PAT.x * face * clamp(dS.y / dK, -1.1, 1.1) + SNOW_PAT.z * couloir + SNOW_PAT.w * clamp(cv, -.08, .12);
   float sunny = min(maps.r, aux.z);
