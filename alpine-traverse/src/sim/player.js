@@ -5,6 +5,7 @@
 
 import { clamp, lerp, sstep, wrapPi, DEG, springStep } from './mathx.js';
 import { trackX, ROUTE } from './terrain.js';
+import { noise2 } from './noise.js';
 
 export const BODY = {
   pelvisH: 0.93, hipHalf: 0.085, thigh: 0.44, shin: 0.43, ankleH: 0.1,
@@ -82,6 +83,16 @@ const HOLD_NEAR = 0.9, HOLD_BANK = 0.8;   // of full reach: where the hand settl
 // Spike targets as (right, forward) of the pelvis, tried in order.
 const START_PLANTS = [[0.33, 0.62], [0.36, 0.56], [0.40, 0.60], [0.42, 0.52], [0.42, 0.42], [0.4, 0.34], [0.36, 0.28], [0.33, 0.2]];
 const FAR_PLANTS = [[0.36, 0.95], [0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.36, 0.56], [0.38, 0.48], [0.38, 0.40], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
+// Head carriage. Trunk and neck take up the stride: the head keeps to the body's even pace (the
+// neck pivot's velocity averaged over HEAD_TAU s, drawn back over the pivot at HEAD_PULL per second,
+// never further from it than HEAD_LEASH m). Of the pivot's departure from that even path the neck
+// gives HEAD_GIVE m [level, vertical] and the eye carries the rest; the eyes hold the ground they
+// rest on, so the head tips against what is left by HEAD_HOLD of the angle it subtends at that
+// ground. Nothing is added to a level look at far ground.
+const HEAD_TAU = 0.5, HEAD_PULL = 1.5, HEAD_GIVE = [0.02, 0.02], HEAD_LEASH = 0.1, HEAD_HOLD = 0.3;
+// The head is never quite level: a slow irregular roll (rad at full size, about 0.3-0.6 Hz) from the
+// world's seeded noise, most of it held back while walking straight with the eyes on the footing.
+const ROLL_WANDER = 0.028, ROLL_FOOTING = 0.65;
 const NEAR_PLANTS = [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 
 export class Player {
@@ -145,6 +156,7 @@ export class Player {
     for (let k = 0; k < 60; k++) this._solveReach(0.1);
     this._frame();
     this._solveGrip();
+    this.hs = this.neck.slice(); this.hn = this.neck.slice(); this.hv = [0, 0, 0];
     // Left hand starts at its rest target (see update()).
     this.lhx = this.sLx - this.R[0] * 0.22 + this.F[0] * 0.075; this.lhy = this.sLy - 0.47; this.lhz = this.sLz - this.R[1] * 0.22 + this.F[1] * 0.075;
     this.onto = 0;
@@ -817,6 +829,7 @@ export class Player {
     }
     this._frame();
     this._solveReach(dt);
+    this._carryHead(dt);
     if (this.axe.state === 'planted') this._solveGrip();
     // Left arm hangs plumb from the shoulder, held a little out from the hip for balance,
     // and swings against the stride. Bowed over to look at the feet it goes back as a
@@ -830,6 +843,16 @@ export class Player {
     this._writePose();
   }
 
+  // Where the head rides (hs) against where the neck pivot is: see HEAD_TAU.
+  _carryHead(dt) {
+    const n = this.neck, s = this.hs, v = this.hv, q = this.hn, kv = 1 - Math.exp(-dt / HEAD_TAU);
+    for (let k = 0; k < 3; k++) {
+      v[k] += ((n[k] - q[k]) / dt - v[k]) * kv; q[k] = n[k];
+      s[k] += (v[k] + HEAD_PULL * (n[k] - s[k])) * dt;
+      if (s[k] > n[k] + HEAD_LEASH) s[k] = n[k] + HEAD_LEASH; else if (s[k] < n[k] - HEAD_LEASH) s[k] = n[k] - HEAD_LEASH;
+    }
+  }
+
   _writePose() {
     const p = this.pose, P = POSE;
     p[0] = this.px; p[1] = this.py; p[2] = this.pz;
@@ -840,16 +863,31 @@ export class Player {
     p[P.HPITCH] = this.headPitch + 0.0028 * amp * Math.sin(this.breath + 0.6) + this.bob * 0.25;
     const slideRoll = this.slide ? this.crouch * 0.12 : 0;
     p[P.HROLL] = this.roll * 0.35 + slideRoll - clamp((this.pvx * this.R[0] + this.pvz * this.R[1]) * 0.03, -0.012, 0.012);
+    {
+      const t = this.time, sd = (this.w.seed % 89) + 0.37;
+      const footing = sstep(0.34, 0.77, -Math.sin(this.headPitch)) * clamp(Math.hypot(this.hv[0], this.hv[2]) / 0.4, 0, 1)
+        * (1 - clamp(Math.abs(wrapPi(this.headYaw - this.torsoYaw)) / 0.6, 0, 1));
+      p[P.HROLL] += ROLL_WANDER * (1 - ROLL_FOOTING * footing) * (noise2(t * 1.6, sd) + 0.6 * noise2(t * 0.9 + 11.3, sd + 7.1));
+    }
     // Camera: neck pivot (which carries the stoop and the bow) plus an offset that swings
     // forward as the head tips down.
-    const nx = this.neck[0], ny = this.neck[1], nz = this.neck[2];
+    const hs = this.hs, gh = HEAD_GIVE[0], gv = HEAD_GIVE[1];
+    const nx = this.neck[0] + gh * Math.tanh((hs[0] - this.neck[0]) / gh), ny = this.neck[1] + gv * Math.tanh((hs[1] - this.neck[1]) / gv), nz = this.neck[2] + gh * Math.tanh((hs[2] - this.neck[2]) / gh);
     const cy = Math.cos(this.headYaw), sy = Math.sin(this.headYaw), cp = Math.cos(this.headPitch), sp = Math.sin(this.headPitch);
     // Head-local offset (0, camUp, -camFwd) rotated by pitch then yaw.
     const oy = BODY.camUp * cp + BODY.camFwd * sp;
     const oz = BODY.camUp * sp - BODY.camFwd * cp;
-    p[P.CAM] = nx + sy * oz;
-    p[P.CAM + 1] = ny + oy + this.bob + 0.0035 * amp * br;
-    p[P.CAM + 2] = nz + cy * oz;
+    const cx = nx + sy * oz, cyy = ny + oy + this.bob + 0.0035 * amp * br, cz = nz + cy * oz;
+    p[P.CAM] = cx; p[P.CAM + 1] = cyy; p[P.CAM + 2] = cz;
+    // Gaze hold (see HEAD_TAU): distance to the ground under the look, then the tip that keeps it in place.
+    const dn = -sp;
+    if (dn > 0.12) {
+      const T = this.w.terrain, k = 1 / Math.max(dn, 0.25);
+      let d = (cyy - T.height(cx, cz)) * k;
+      d = clamp((cyy - T.height(cx - sy * cp * d, cz - cy * cp * d)) * k, 0.8, 25);
+      const along = (nx - hs[0]) * sy * sp + (ny - hs[1]) * cp + (nz - hs[2]) * cy * sp;   // up the image
+      p[P.HPITCH] -= HEAD_HOLD * sstep(0.12, 0.4, dn) * along / d;
+    }
     p[P.HIP] = this.hip[0]; p[P.HIP + 1] = this.hip[1]; p[P.HIP + 2] = this.hip[2];
     for (let s = 0; s < 2; s++) {
       const f = this.feet[s], o = s === 0 ? P.FL : P.FR;
