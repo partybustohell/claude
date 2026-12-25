@@ -1269,10 +1269,11 @@ export class ImprintField {
       const a = r2 < 0.2 ? 0.09 + 0.05 * r3 : 0.035 + 0.05 * r3, R = a * 1.15;
       const off = (side < 0 ? 0.47 : 0.59) + R + 0.34 * r4 * r4, x = trackX(z) + side * off;
       if (clear(side * (off - R), z) < 1 || T.rockAt(x, z) > 0.05) continue;
+      if (side < 0 && off + R > crestLip(z) + 0.05) continue; // none out over the left lip
       // Five sides, no two alike.
       let ang = r5 * 6.283;
       for (let q = 0; q < 5; q++) { ang += 0.9 + 0.75 * hash2(q + 3.1, r5 * 977); N[2 * q] = Math.cos(ang) / (a * (0.6 + 0.4 * hash2(q + 9.7, r3 * 733))); N[2 * q + 1] = Math.sin(ang) / (a * (0.6 + 0.4 * hash2(q + 1.3, r4 * 577))); }
-      const hh = 0.02 + a * (0.25 + 0.45 * r1 / 0.62), ta = 0.5 * (r2 - 0.5), tb = 0.5 * (r4 - 0.5);
+      const hh = Math.min(0.06, 0.02 + a * (0.25 + 0.45 * r1 / 0.62)), ta = 0.5 * (r2 - 0.5), tb = 0.5 * (r4 - 0.5);
       const i0 = Math.max(1, Math.floor((x - R - IMP.x0) / c)), i1 = Math.min(nx - 2, Math.ceil((x + R - IMP.x0) / c));
       const j0 = Math.max(jA, Math.floor((z - R - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((z + R - IMP.z0) / c));
       const base = Math.min(this.offset(x, z), this.offset(x + 0.5 * a, z), this.offset(x - 0.5 * a, z), this.offset(x, z + 0.5 * a), this.offset(x, z - 0.5 * a));

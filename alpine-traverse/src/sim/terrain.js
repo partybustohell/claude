@@ -86,19 +86,28 @@ const crestNew = (z) => sstep(-6.3, -7.3, z);
 // boot's length of the line, nor in the band right of it where the axe goes in, and the
 // outcrop stands on the ground it was set on.
 let _asBuilt = false;
+// (Right of the line the bank as built is kept to half a metre out; from twenty metres
+// on, where the line widens to a stance, a hand further.)
+const bankFrom = (z) => 0.5 + 0.08 * sstep(-19.5, -20.5, z);
 function crestOut(z, au, side) {
   if (_asBuilt || z > -5.85 || au < 0.48) return 0;
-  const k = sstep(-5.85, -6.3, z) * (side < 0 ? sstep(0.48, 0.64, au) : sstep(0.58, 0.66, au));
+  const u0 = side < 0 ? 0.48 : bankFrom(z);
+  const k = sstep(-5.85, -6.3, z) * sstep(u0, u0 + (side < 0 ? 0.16 : 0.08), au);
   return side < 0 && z < -16.2 ? k * (1 - sstep(-16.2, -17.0, z) * sstep(-24.4, -23.6, z)) : k;
 }
 // Where the left edge of the top turns away from the sun, from the line. At the top of
-// the step the ground left of the line falls away at once; a pace and a half further
-// the top is a pace wide on that side, and from nine metres on it ends two feet from
-// the line.
-export const crestLip = (z) => 0.7 + 0.28 * sstep(-7.0, -7.8, z) - 0.36 * sstep(-8.2, -9.6, z) + 0.05 * noise2(z * 0.37, 4.4);
-// The right bank is level with the top of the bank of the line, two hands above it:
-// the low sun lies on it from there out.
-const bankTop = (z) => sstep(-5.9, -6.9, z) * (0.21 + 0.03 * noise2(z * 0.6 + 3.1, 9.7));
+// the step the ground a pace left of the line falls away (three steps off the line
+// there are a slip); a pace further on the top is two paces wide on that side, a broad
+// smooth shoulder in the sun, for two paces; and from nine metres on the line runs
+// along the left edge of the top: the snow left of it falls away from the sun from the
+// line itself.
+const crestFar = (z) => sstep(-8.4, -9.2, z);
+export const crestLip = (z) => 0.7 + 0.15 * sstep(-5.9, -6.3, z) + 0.75 * sstep(-6.9, -7.6, z) - 1.0 * crestFar(z) + 0.05 * noise2(z * 0.37, 4.4);
+// The right bank is low for the first paces, so that the low sun lies on the trodden
+// line between the mounds; from ten metres on it stands two hands above the line,
+// uneven along its length, and shades it. (Higher, and the camera at head height sees
+// little but the bank's shaded side on its right.)
+const bankTop = (z) => { const f = sstep(-9.4, -10.4, z); return sstep(-5.9, -6.9, z) * (lerp(0.07, 0.22, f) + 0.03 * noise2(z * 0.6 + 3.1, 9.7) + 0.04 * f * noise2(z * 1.9 - 4.2, 2.6)); };
 
 // How far the edge of the crest top stands out beyond its narrowest: the top
 // is broad where the step comes up onto it and keeps changing width after.
@@ -159,8 +168,8 @@ function profile(u, z, ut) {
     // below that the face lies back and from four metres out is as it was.
     const ko = ut < 0 ? crestOut(z, -ut, -1) : 0;
     if (ko > 0) {
-      const far = sstep(-8.6, -9.8, z), wd = lerp(0.93, 1.35, sstep(-7.0, -7.8, z)) - 1.0 * far, a1 = crestLip(z) - lerp(0.235, 0.2, far) * wd, c1 = a1 + 1.4, g0 = 0.12 * sstep(-9.6, -10.6, z);
-      hc = lerp(hc, -(0.1 * s + g0 * (sstepInt(0.48, 0.56, s) - sstepInt(1.6, 2.4, s)) + (1.5 + 0.5 * far) * sstepInt(a1, a1 + wd, s) - far * (sstepInt(c1, c1 + 1, s) - 0.5 * sstepInt(c1 + 2.1, c1 + 3.1, s))) + 0.98 * e1 + e2, ko);
+      const far = crestFar(z), wd = lerp(0.93, 1.35, sstep(-7.0, -7.8, z)) - 1.0 * far, a1 = crestLip(z) - lerp(0.235, 0.2, far) * wd, c1 = a1 + 1.4, g0 = 0.3 * far;
+      hc = lerp(hc, -(0.1 * s + g0 * (sstepInt(0.48, 0.56, s) - sstepInt(0.9, 1.3, s)) + (1.5 + 0.5 * far) * sstepInt(a1, a1 + wd, s) - far * (sstepInt(c1, c1 + 1, s) - 0.5 * sstepInt(c1 + 2.1, c1 + 3.1, s))) + 0.98 * e1 + e2, ko);
     }
     hp = -(0.04 * s + 1.5 * sstepInt(1.4, 3.0, s)) + 0.92 * e1 + e2;
   } else {
@@ -178,7 +187,7 @@ function profile(u, z, ut) {
     // into the face; that lies back lower down, where it comes to the line it had.
     const ko = ut > 0 ? n * crestOut(z, ut, 1) : 0;
     if (ko > 0) {
-      const a1 = 1.2 - 0.25 * sstep(-7.9, -9.3, z) + 0.2 * lipOut(z, 1), m0 = (1.7 * (a1 + 0.55) - 1.99 * (1.2 + 0.5 * lipOut(z, 1)) + 5.4) / 0.91 - 1.4;
+      const a1 = 1.2 - 0.3 * sstep(-7.2, -7.9, z) + 0.2 * lipOut(z, 1), m0 = (1.7 * (a1 + 0.55) - 1.99 * (1.2 + 0.5 * lipOut(z, 1)) + 5.4) / 0.91 - 1.4;
       hc = lerp(hc, -(0.06 * s + 1.7 * sstepInt(a1, a1 + 1.1, s)) + 0.91 * sstepInt(m0, m0 + 2.8, s) + e, ko);
     }
     hp = -(0.03 * s + 0.82 * sstepInt(2.0, 4.2, s)) + e;
@@ -394,36 +403,41 @@ const CREST = (() => {
     const th = face * DEG;
     L.push({ x: trackX(z) + u, z, ia: 1 / a, ib: 1 / b, ic: 1 / c, cs: -Math.cos(th), sn: -Math.sin(th), h, cut: cut * c, k, top, bend, warp, seed: 2.3 + L.length * 5.17, r: Math.max(a, b, c) + warp + 0.05 });
   };
-  // Where the step comes up the top is broad: one long low drift on the left, level on
-  // top, and smooth snow right of the line.
-  add(-1.05, -8.05, 1.0, 0.6, 0.6, 6, 0.2, 0.8, 0.9, 0.6, 0.15);
-  add(-0.98, -9.0, 0.55, 0.45, 0.36, -10, 0.17, 0.7, 0.9, 0.8, -0.08);
-  add(-0.74, -10.3, 0.55, 0.3, 0.4, 12, 0.2, 0.8, 1.0, 0.75, 0.1);
-  // Right of the line, a pace and more out on the bank, a row of such mounds with saddles
-  // between, their cut faces toward the line and their backs running out into the
-  // shoulder. They are low: their shadows lie on the bank, not on the line.
+  // Where the step comes up the snow is smooth. Two paces on, round-backed mounds a
+  // pace long stand on both sides of the line: the ones on the right knee-high, so that
+  // each lays its shadow across the line, with the sun on the line between them; the
+  // one on the left in the sun.
+  add(1.1, -8.15, 0.55, 0.9, 0.6, 0, 0.38);
+  add(1.0, -7.7, 0.3, 0.55, 0.45, -20, 0.27);
+  add(1.45, -8.55, 0.3, 0.4, 0.4, 30, 0.44, 0.75, 1.1, 0.8);
+  add(1.15, -9.6, 0.52, 0.9, 0.62, 0, 0.4);
+  add(1.32, -9.2, 0.32, 0.5, 0.42, 25, 0.31, 0.7, 1.0, 0.8);
+  add(0.98, -10.0, 0.28, 0.4, 0.4, -15, 0.3);
+  add(-1.2, -7.9, 0.55, 0.45, 0.5, 180, 0.2);
+  add(-0.74, -10.7, 0.5, 0.26, 0.3, 180, 0.2);
+  // Further on, a pace out on the right bank, a row of mounds with saddles between,
+  // their cut faces toward the line and their backs running out into the shoulder.
   const right = (z, a, h, face) => {
     const u = rng.range(1.25, 1.6), c = rng.range(0.4, 0.5);
     add(u, z, a, rng.range(0.6, 0.9), c, face, h, rng.range(0.55, 0.85), rng.range(0.9, 1.2), rng.range(0.7, 1), rng.range(-0.15, 0.25) * a);
   };
-  right(-8.8, 0.95, 0.2, 12);
-  for (let z = -10.0; z > -35.5; ) {
+  for (let z = -10.3; z > -35.5; ) {
     const a = rng.range(0.5, 0.95);
-    right(z - a, a, rng.range(0.08, 0.16), rng.range(-8, 40));
+    right(z - a, a, rng.range(0.08, 0.16) + 0.12 * sstep(-14.5, -16.5, z), rng.range(-8, 40));
     z -= 2 * a * rng.range(0.75, 1.0) + (rng() < 0.3 ? rng.range(0.4, 1.0) : 0);
   }
   // Left of it they are lower, and most are cut at the lip, toward the basin.
   for (let z = -11.0; z > -35.5; ) {
     if (z < -16.4 && z > -23.6) { z = -23.6; continue; } // the outcrop
-    const lip = crestLip(z), a = rng.range(0.35, 0.75), h = rng.range(0.07, 0.15);
+    const lip = crestLip(z), a = rng.range(0.35, 0.75), h = rng.range(0.05, 0.1);
     add(-(lip - rng.range(0.02, 0.14)), z - a, a, rng.range(0.3, 0.4), rng.range(0.3, 0.4), rng.range(-25, 25), h, rng() < 0.7 ? rng.range(0.5, 0.8) : 9, rng.range(0.8, 1.1), rng.range(0.6, 1), rng.range(-0.2, 0.2) * a);
     z -= 2 * a * rng.range(0.8, 1.1) + (rng() < 0.4 ? rng.range(0.3, 0.9) : 0);
   }
   // Smaller pieces on both banks: plates and wedges a foot or two across.
-  for (let z = -8.2; z > -35.5; z -= rng.range(0.25, 0.7)) {
+  for (let z = -8.0; z > -35.5; z -= rng.range(0.25, 0.7)) {
     const left = rng() < 0.5, a = rng.range(0.16, 0.34), h = rng.range(0.04, 0.09), fc = rng.range(-60, 60), u = left ? -rng.range(0.6, crestLip(z) - 0.05) : rng.range(0.78, 1.5);
     const c = a * rng.range(0.6, 1), ct = rng.range(0.1, 0.6), k = rng.range(0.7, 1.1), tp = rng.range(0.45, 0.8);
-    if (!(left && z < -16.4 && z > -23.6) && !(u > 0 && z > -8.6)) add(u, z, a, a * rng.range(0.6, 1), c, fc, h, ct, k, tp, 0, 0.04);
+    if (!(left && z < -16.4 && z > -23.6)) add(u, z, a, a * rng.range(0.6, 1), c, fc, h, ct, k, tp, 0, 0.04);
   }
   const z1 = -5, n = 32, B = [];
   for (let i = 0; i < n; i++) B.push([]);
@@ -432,11 +446,12 @@ const CREST = (() => {
 })();
 
 // Height of the mounds at (x, z): where two meet, the taller shows, with a crease between.
+// The small pieces (under a hand high) lie on whatever is there.
 function crestFormsAt(x, z) {
   const i = Math.floor(CREST.z1 - z);
   if (i < 0 || i >= CREST.n) return 0;
   const B = CREST.B[i];
-  let top = 0;
+  let top = 0, small = 0;
   for (let k = 0; k < B.length; k++) {
     const f = B[k];
     let dx = x - f.x, dz = z - f.z;
@@ -452,9 +467,9 @@ function crestFormsAt(x, z) {
     let v = f.h * tt * tt * (3 - 2 * tt);
     const w = f.k * (f.cut - q - f.bend * (p < 0 ? -p : p));
     if (w < v) v = w;
-    if (v > top) top = v;
+    if (f.h < 0.1) { if (v > small) small = v; } else if (v > top) top = v;
   }
-  return top;
+  return top + small;
 }
 
 // Sastrugi: ridges drawn out along the wind, each with a long back toward the sun and a
@@ -469,15 +484,15 @@ function windRidges(x, z) {
 }
 
 // The bank of the trodden line where the wind-cut snow takes over from it, right of the
-// line: as it was built, 0.62 m out. The top beyond begins at that height (so the bank
-// has no rim of its own) and comes to its own level within a foot.
-const EDGE_U = 0.62, EDGE_Z = -5.8, EDGE_D = 0.04, EDGE_N = 810;
+// line (bankFrom): as it was built there. The top beyond begins at that height (so the
+// bank has no rim of its own) and comes to its own level within a foot.
+const EDGE_Z = -5.8, EDGE_D = 0.04, EDGE_N = 810;
 let EDGE = null;
 function bankEdge(z) {
   if (!EDGE) {
     EDGE = new Float32Array(EDGE_N);
     _asBuilt = true;
-    for (let i = 0; i < EDGE_N; i++) { const zi = EDGE_Z - i * EDGE_D; EDGE[i] = snowForms(trackX(zi) + EDGE_U, zi, EDGE_U); }
+    for (let i = 0; i < EDGE_N; i++) { const zi = EDGE_Z - i * EDGE_D, u0 = bankFrom(zi) + 0.04; EDGE[i] = snowForms(trackX(zi) + u0, zi, u0); }
     _asBuilt = false;
   }
   const f = Math.min(EDGE_N - 1.001, Math.max(0, (EDGE_Z - z) / EDGE_D)), i = Math.floor(f);
@@ -490,13 +505,13 @@ function crestTop(x, z, ut) {
   let h = 0, rough;
   if (ut > 0) {
     // The first paces right of the line are smooth; so is the face below the shoulder.
-    rough = sstep(-7.4, -8.0, z) * sstep(2.3, 1.5, au);
+    rough = sstep(-7.2, -7.7, z) * sstep(2.3, 1.5, au);
   } else {
     // A low rim out to the lip where the step comes up; further on the top falls away
     // from the line at once and lies dim. Nothing on the flank below the lip.
     const lip = crestLip(z);
     rough = sstep(lip + 0.3, lip, au);
-    h = (0.05 + 0.03 * noise2(z * 0.9 - 5.2, 1.3)) * sstep(0.3, 0.7, au) * sstep(lip + 0.4, lip - 0.1, au) * sstep(-10.6, -9.2, z) * sstep(-7.0, -7.8, z);
+    h = (0.05 + 0.03 * noise2(z * 0.9 - 5.2, 1.3)) * sstep(0.3, 0.7, au) * sstep(lip + 0.4, lip - 0.1, au) * sstep(-9.0, -8.3, z) * sstep(-7.0, -7.8, z);
   }
   if (rough > 0) h += rough * (crestFormsAt(x, z) + 0.085 * windRidges(x, z));
   // The snow rolls gently, a few degrees either way over a metre or less.
@@ -515,7 +530,7 @@ function snowForms(x, z, ut) {
   if (ko > 0) {
     const k = rest * sstep(-37, -31, z);
     cut = k * crestTop(x, z, ut);
-    if (side > 0 && au < 2.6) cut += lerp(bankEdge(z), k * bankTop(z), sstep(EDGE_U, 0.9, au)) * sstep(2.6, 1.4, au);
+    if (side > 0 && au < 2.6) { const u0 = bankFrom(z) + 0.04; cut += lerp(bankEdge(z), k * bankTop(z), sstep(u0, u0 + 0.3, au)) * sstep(2.6, 1.4, au); }
   }
   if (ko >= 1) return cut;
   // On the crest the edges of the line swing in and out by a boot's width.
