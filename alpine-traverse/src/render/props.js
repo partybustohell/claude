@@ -375,16 +375,16 @@ const PICK_CURVE = 2.7;                         // how fast the top line bends d
 const GRIP_Y0 = 0.200, GRIP_Y1 = 0.262;         // rubber grip band, low on the shaft
 const FERRULE_Y0 = 0.074, FERRULE_Y1 = 0.098;   // steel sleeve that holds the spike
 
-const STEEL = [0.62, 0.62, 0.635];
-const TEAL = [0.16, 0.45, 0.37];
+const STEEL = [0.40, 0.39, 0.385];
+const TEAL = [0.045, 0.215, 0.180];
 const ALU = [0.74, 0.75, 0.74];
 const INK = [0.012, 0.014, 0.016];
 
-// Plain bright steel (crampons and other small hardware).
+// Plain dull steel, scratched and a little tarnished (crampons and other small hardware).
 function steelPaint(x, y, z, nx, ny, nz, o) {
   const n = fbm(x * 70, y * 70, z * 70) - 0.5, s = fbm(x * 9 + 3, y * 260, z * 9) - 0.5;
-  const g = 1 + n * 0.16 + s * 0.06;
-  o[0] = STEEL[0] * g; o[1] = STEEL[1] * g; o[2] = STEEL[2] * g; o[3] = 0.32 + n * 0.16; o[4] = 1;
+  const g = 1 + n * 0.30 + s * 0.08;
+  o[0] = STEEL[0] * g; o[1] = STEEL[1] * g; o[2] = STEEL[2] * g; o[3] = 0.52 + n * 0.16; o[4] = 0.9;
 }
 
 // ── worn, brushed tool steel ─────────────────────────────────────────────
@@ -394,7 +394,7 @@ function steelPaint(x, y, z, nx, ny, nz, o) {
 const STEEL_BODY = [0.54, 0.50, 0.43], STEEL_WORN = [0.93, 0.89, 0.81], STEEL_GRIME = [0.16, 0.135, 0.11];
 // The head is dark forged steel, duller than the bright hardware: its faces take a fraction of the
 // body tone, the worn edges and scratches come up less bright, and the finish is a little rougher.
-const HEAD_TONE = 0.52, HEAD_WORN = 0.62, HEAD_ROUGH = 0.10;
+const HEAD_TONE = 0.45, HEAD_WORN = 0.60, HEAD_ROUGH = 0.10;
 // The cut edge walls of the plate are not polished: a thin warm oxide sits on them.
 const STEEL_OXIDE = [0.80, 0.58, 0.40];
 function oxidise(o, k, level) {
@@ -575,8 +575,8 @@ function headPaint(x, y, z, nx, ny, nz, o) {
 // ── adze ─────────────────────────────────────────────────────────────────
 // d = z − ADZE_Z0 runs along the adze; u (as axeClearance uses it) is d / ADZE_LEN.
 // A short plate: a narrow neck at the head flaring to the cutting edge, with an oval hole.
-const ADZE_Z0 = 0.004, ADZE_L0 = 0.084, ADZE_LEN = 0.088, ADZE_SAG = 0.0035, ADZE_BEVEL = 0.0048;
-const ADZE_D5 = HEAD_KEEP - ADZE_Z0, ADZE_DS = ADZE_LEN - ADZE_SAG, ADZE_WEND = 0.0295;
+const ADZE_Z0 = 0.004, ADZE_L0 = 0.084, ADZE_LEN = 0.096, ADZE_SAG = 0.0035, ADZE_BEVEL = 0.0048;
+const ADZE_D5 = HEAD_KEEP - ADZE_Z0, ADZE_DS = ADZE_LEN - ADZE_SAG, ADZE_WEND = 0.0275;
 const ADZE_W5 = 0.0125 + 0.0185 * Math.pow(ADZE_D5 / ADZE_L0, 1.25);
 const ADZE_M5 = 0.0185 * 1.25 * Math.pow(ADZE_D5 / ADZE_L0, 0.25) / ADZE_L0;
 const ADZE_FLARE = ADZE_WEND - ADZE_W5 - ADZE_M5 * (ADZE_DS - ADZE_D5) * 0.5;
@@ -597,7 +597,7 @@ function adzeHalfW(u) { return adzeHalfWAt(u * ADZE_LEN); }
 function adzeThick(u) { return adzeThickAt(u * ADZE_LEN); }
 const ADZE_TONE = 0.62;
 const adzeEdgeD = (x) => ADZE_LEN - ADZE_SAG * (x / ADZE_WEND) * (x / ADZE_WEND);   // the cutting edge, gently convex
-const ADZE_HOLE = { c: [0.0555, 0], ra: 0.0150, rb: 0.0092 };                         // oval lightening hole (d, x)
+const ADZE_HOLE = { c: [0.0590, 0], ra: 0.0170, rb: 0.0082 };                         // oval lightening hole (d, x)
 
 // Plate with one elliptical hole, meshed as rays from the hole rim out to the outline (plan
 // coordinates p, q). Each ray is a closed section — top rows out, bottom rows back — and the
@@ -773,14 +773,14 @@ function shaftPaint(x, y, z, nx, ny, nz, o) {
   const low = sstep(0.36, 0.10, y), ridge = sstep(0.0116, 0.0146, Math.abs(z));
   // rubbed streaks and scratches run along the shaft: noise stretched in y
   const st = 0.65 * vnoise(ca * 2.3 + 3.1, sa * 2.3 + 1.7, y * 7.5) + 0.35 * vnoise(ca * 4.6 + 8.3, sa * 4.6, y * 17 + 2.2);
-  const rub = sstep(0.62 - 0.12 * low - 0.16 * ridge, 0.86 - 0.08 * low, st);
+  const rub = sstep(0.70 - 0.12 * low - 0.22 * ridge, 0.92 - 0.08 * low, st);
   const scr = sstep(0.76 - 0.08 * low, 0.87, vnoise(ca * 15 + 0.7, sa * 15 + 4.1, y * 5.5 + 9.9));
-  const bare = clamp(rub * (0.40 + 0.4 * ridge + 0.25 * low) + scr * 0.6, 0, 1);
+  const bare = clamp(rub * (0.30 + 0.5 * ridge + 0.25 * low) + scr * 0.5, 0, 1);
   let ink = face * printInkAA(u, y);
   for (const b of BANDS) if (y > b[0] && y < b[1]) ink = 1;
   ink = clamp(ink * (1 - 0.55 * rub - 0.5 * scr - 0.12 * sstep(0.05, 0.25, patch)), 0, 1);   // print rubs off
   const tone = 1 + n * 0.20 + patch * 0.22 - 0.20 * low * (0.6 + patch);
-  let r = TEAL[0] * tone, g = TEAL[1] * tone, b = TEAL[2] * tone, rough = 0.42 + n * 0.1, metal = 0.35;
+  let r = TEAL[0] * tone, g = TEAL[1] * tone, b = TEAL[2] * tone, rough = 0.60 + n * 0.1, metal = 0.10;
   r = mix(r, INK[0], ink); g = mix(g, INK[1], ink); b = mix(b, INK[2], ink);
   rough = mix(rough, 0.6, ink); metal = mix(metal, 0.05, ink);
   const al = 0.80 + (st - 0.5) * 0.3;
@@ -922,9 +922,9 @@ const FINGER_DEF = [
   { mcp: [0.016, 0.000, -0.093], len: [0.045, 0.029, 0.025], rad: [0.0129, 0.0122, 0.0115, 0.0106] },
   { mcp: [0.038, -0.004, -0.083], len: [0.036, 0.022, 0.022], rad: [0.0120, 0.0111, 0.0103, 0.0096] },
 ];
-const LEATHER = [0.21, 0.10, 0.048];
+const LEATHER = [0.18, 0.086, 0.043];
 const LEATHER_SIDE = [0.085, 0.042, 0.022];
-const LEATHER_PALM = [0.20, 0.115, 0.065];
+const LEATHER_PALM = [0.17, 0.097, 0.056];
 const LEATHER_BACK = [0.052, 0.062, 0.078];
 const GLOVE_FABRIC = [0.068, 0.081, 0.10];
 const GLOVE_CUFF = [0.045, 0.034, 0.028];
@@ -1030,13 +1030,13 @@ function makeHand(pose) {
   const thumbD = (x, y, z) => smin(digitD(digits[4], x, y, z), rcd(web, x, y, z), 0.012);
   // ── palm block, metacarpals, knuckle row ──
   const meta = [0, 1, 2, 3].map((i) => makeRC([digits[i].pts[0][0] * 0.5 + 0.002, 0.001, -0.014], digits[i].pts[0], 0.0150, FINGER_DEF[i].rad[0] + 0.0012));
-  const knuckle = [0, 1, 2, 3].map((i) => [digits[i].pts[0][0], digits[i].pts[0][1] + 0.0030, digits[i].pts[0][2] + 0.0035, FINGER_DEF[i].rad[0] + 0.0008]);
+  const knuckle = [0, 1, 2, 3].map((i) => [digits[i].pts[0][0], digits[i].pts[0][1] + 0.0012, digits[i].pts[0][2] + 0.0030, FINGER_DEF[i].rad[0] + 0.0002]);
   const palmD = (x, y, z) => {
     let d = rboxd(x - 0.003, y + 0.002, z + 0.050, 0.040, 0.0130, 0.046, 0.012);
     for (let i = 0; i < 4; i++) {
       d = smin(d, rcd(meta[i], x, y, z), 0.010);
       const k = knuckle[i];
-      d = smin(d, Math.hypot(x - k[0], y - k[1], z - k[2]) - k[3], 0.005);
+      d = smin(d, Math.hypot(x - k[0], y - k[1], z - k[2]) - k[3], 0.008);
     }
     return d;
   };
@@ -1480,8 +1480,10 @@ export const BOOT = { ankle: [0, 0.10, 0.045], top: 0.30 };
 // running back from the bail to the ankle, steel rails and points around the outline, and the
 // trouser cuff over the boot top. Nothing is black, so the forms still separate in blue shade.
 // The model stops inside that cuff, below BOOT.top; the shin of the rig covers the rest.
-const BOOT_STRAP = [0.27, 0.066, 0.028];
-const BOOT_SNOW = [0.86, 0.88, 0.92];
+// The webbing is old and dirty: a dull rust that all but disappears against the boot in shade. What snow
+// sticks to a boot is a thin wet film and a few crumbs, greyer than the drift it came from.
+const BOOT_STRAP = [0.105, 0.036, 0.021];
+const BOOT_SNOW = [0.50, 0.52, 0.56];
 const fpHeelMid = makeRC([0, 0, 0.114], [0.002, 0, 0.02], 0.041, 0.0435);
 const fpMidBall = makeRC([0.002, 0, 0.02], [0, 0, -0.085], 0.0435, 0.055);
 const fpBallToe = makeRC([0, 0, -0.085], [-0.007, 0, -0.112], 0.055, 0.043);
@@ -1546,7 +1548,7 @@ function weltBead(up, dSole, x, z, yy) {
 function patchSnow(x, y, z, yy) {
   if (yy > 0.125 || yy < 0.004) return 0;
   const n = 0.45 * vnoise(x * 46 + 3.1, y * 46 + 7.7, z * 46 + 1.3) + 0.35 * vnoise(x * 97 + 1.2, y * 97 + 4.5, z * 97) + 0.2 * vnoise(x * 190, y * 190 + 2, z * 190);
-  const thr = 0.67 - 0.05 * sstep(0.09, 0.03, yy) - 0.05 * sstep(-0.07, -0.14, z);
+  const thr = 0.75 - 0.05 * sstep(0.09, 0.03, yy) - 0.05 * sstep(-0.07, -0.14, z);
   return sstep(thr, thr + 0.05, n) * sstep(0.125, 0.09, yy) * sstep(0.004, 0.012, yy);
 }
 function bootSDF(x, y, z) {
@@ -1564,9 +1566,9 @@ function bootPaint(x, y, z, nx, ny, nz, o) {
   const n1 = fbm(x * 45, y * 45, z * 45) - 0.5, n2 = fbm(x * 210, y * 210 + 5, z * 210) - 0.5;
   let r, g, b, rough;
   if (dc < body + 0.001) {
-    // trouser cuff: dark grey softshell, folds lighter on the ridges, a stitched hem
+    // trouser cuff: dark brown-grey softshell (the legs' TROUSER in climber.js), folds lighter on the ridges, a stitched hem
     const k = (1 + cuffFold(x, y, z) * 0.22 + n2 * 0.25) * (1 - 0.2 * sstep(0.012, 0.008, y - cuffHem(x, z))) * (ny < -0.35 ? 0.3 : 1);
-    r = 0.112 * k; g = 0.112 * k; b = 0.118 * k; rough = 0.86;
+    r = 0.090 * k; g = 0.077 * k; b = 0.065 * k; rough = 0.86;
   } else if (dSole < up + 0.0006) {
     // black outsole, grey midsole, black welt on top
     const h = soleH(z), mid = sstep(0.010, 0.012, yy) * sstep(h - 0.002, h - 0.004, yy);
@@ -1585,7 +1587,7 @@ function bootPaint(x, y, z, nx, ny, nz, o) {
   }
   if (dc >= body + 0.001 && yy < 0.14) {
     // dusting on what faces up, thicker toward the toe
-    const dust = sstep(0.5, 0.8, fbm(x * 150 + 5, y * 150, z * 150 + 3)) * sstep(0.25, 0.85, ny) * (0.1 + 0.3 * sstep(-0.05, -0.13, z));
+    const dust = sstep(0.5, 0.8, fbm(x * 150 + 5, y * 150, z * 150 + 3)) * sstep(0.25, 0.85, ny) * (0.04 + 0.12 * sstep(-0.05, -0.13, z));
     const sn = Math.max(sstep(0.0011, 0.002, weltBead(up, dSole, x, z, yy)), sstep(0.2, 0.5, patchSnow(x, y, z, yy)) * sstep(-0.5, 0.1, ny), dust);
     const k = 1 + n2 * 0.1;
     r = mix(r, BOOT_SNOW[0] * k, sn); g = mix(g, BOOT_SNOW[1] * k, sn); b = mix(b, BOOT_SNOW[2] * k, sn); rough = mix(rough, 0.93, sn);
@@ -1735,10 +1737,10 @@ function buildRightBootParts() {
     return sg * lo;
   };
   const outN = (x, z) => norm3([footprint(x + 0.001, z) - footprint(x - 0.001, z), 0, footprint(x, z + 0.001) - footprint(x, z - 0.001)]);
-  // anti-balling plate lip, yellow, wrapped round the outside of the rails
+  // anti-balling plate lip, a grimy yellow, wrapped round the outside of the rails
   const lipPaint = (x, y, z, nx, ny, nz, o) => {
     const k = 1 + (fbm(x * 90, y * 90, z * 90) - 0.5) * 0.5;
-    o[0] = 0.40 * k; o[1] = 0.34 * k; o[2] = 0.07 * k; o[3] = 0.6; o[4] = 0;
+    o[0] = 0.15 * k; o[1] = 0.13 * k; o[2] = 0.045 * k; o[3] = 0.7; o[4] = 0;
   };
   const lip = (z0, z1, sg) => {
     const s = new Soup(), rings = [], n = 14;
@@ -1853,7 +1855,7 @@ function buildRightBootParts() {
     const s = new Soup(), g = [];
     for (let i = 0; i <= 6; i++) g.push(castToSurface(cuffD, [mix(-0.013, 0.013, i / 6) - 0.004, 0.143, 0.05], [0, 0, -1], 0.3));
     ribbon(s, cuffD, g, [0, 1, 0], 0.01, 0.0012, false);
-    parts.push(s.build(flatPaint([0.30, 0.27, 0.2], 0.7, 0), 40));
+    parts.push(s.build(flatPaint([0.13, 0.12, 0.10], 0.7, 0), 40));
   }
 
   // ── snow carried on the crampon ──
@@ -1863,8 +1865,8 @@ function buildRightBootParts() {
     const lump = (c, r) => snowClump(s, c, r, seed++ * 3.71);
     tips.forEach(([root, apex], i) => {
       const h = hash3(i, 7, 3), k = 0.1 + 0.3 * hash3(i, 2, 9), q = 0.0035 + 0.004 * h;
-      if (h > 0.3) lump([mix(root[0], apex[0], k), root[1] - 0.001, mix(root[2], apex[2], k)], [q, q * 0.7, q * 1.3]);
-      if (h < 0.55) lump([root[0], root[1] + 0.002, root[2] + (h - 0.3) * 0.08], [0.004, 0.003, 0.012 + 0.012 * h]);   // smear along the rail
+      if (h > 0.55) lump([mix(root[0], apex[0], k), root[1] - 0.001, mix(root[2], apex[2], k)], [q, q * 0.7, q * 1.3]);
+      if (h < 0.3) lump([root[0], root[1] + 0.002, root[2] + (h - 0.3) * 0.08], [0.004, 0.003, 0.012 + 0.012 * h]);   // smear along the rail
     });
     lump([fronts[0][0], fronts[0][1] + 0.002, fronts[0][2] + 0.008], [0.006, 0.0035, 0.011]);
     lump([-0.012, frameY(-0.156) + 0.003, -0.157], [0.011, 0.004, 0.005]);      // between the front points
@@ -1893,17 +1895,26 @@ export function buildBoot(side = 1) {
 //   · dark limbs are softshell trousers: tighter folds, side seams.
 // opts (all optional):
 //   wrinkle         fold amplitude in metres; 0 = plain capsule
+//   stiff           amplitude (m) of the broad, flat-faced folds of a stiff shell: a few along the
+//                   limb, winding obliquely round it, their faces catching the light one by one
 //   band            { from, to, color } along 0..1. On a shell sleeve with to > 0.85 this is the
 //                   cuff (its colour also names the top panel); otherwise a plain colour band
 //   kind            'shell' | 'softshell' (default: from the brightness of the colour)
 //   panel           false | { color, top, under } (degrees around the limb, 90 = +Z)
 //   cuff            false to keep a plain band;  cuffColor
 //   mirror          true for the left-hand copy (the panel then sits on -X)
+//   slack           how far the loose cloth wanders off the limb, as a multiple of the usual
+//   lobes           amplitude (m) of the bulges round the limb where cloth bunches over the far joint:
+//                   seen end-on, a bent knee then has a broken outline instead of a circle
+//   taut            'far' | 'start': the end where the cloth is drawn tight over the outside of a bent
+//                   joint (+Z, the kneecap side). Its compression folds fade there and over the cap, which
+//                   keeps only the broad bulges: cloth over a knee, neither a ball nor a quilted one
 //   seed            fold pattern (default: differs for each limb built)
 //   radialSegments, lengthSegments
 // Besides position / normal / color / pbr the geometry carries
 //   fab = (weave u, weave v, cloth class: 1 shell · 0.5 softshell or knit, exposure 1..0 in creases)
-// which the prop shader uses for the weave, the fabric sheen and the shading of folds.
+// which the prop shader uses for the weave, the fabric sheen and the shading of folds. On a stiff shell
+// the class also carries how far a fold stands off the limb: 1 lying on it … 2 a crest standing clear.
 const WEAVE_PITCH = 0.0045;          // one ripstop square, metres
 let limbSerial = 0;
 export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
@@ -1953,10 +1964,13 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
   const lam1 = shell ? 0.034 : 0.028, A1 = wr * (shell ? 1.3 : 1.5), A2 = wr * (shell ? 1.3 : 1.1);
   const k2 = shell ? 4 : 3, tw2 = (seed % 2 < 1 ? 1 : -1) / (shell ? 0.21 : 0.3);
   const ng = Math.max(6, Math.round(TAU * rm / 0.027));
-  const o = { r: 0, vis: 1, tab: 0, dy: 0 };
+  const o = { r: 0, f: 0, vis: 1, tab: 0, dy: 0, loft: 0 };
+  const taut = wr ? (opts.taut === 'far' ? 1 : opts.taut === 'start' ? -1 : 0) : 0;
+  const stiff = wr && shell ? (opts.stiff || 0) : 0, lam3 = 0.088, s3 = seed % 2 < 1 ? -1 : 1;
   // fold profiles: cloth does not stretch, so folds are flat faces meeting in creases, not pillows
   const shingle = (q) => { const t = q - Math.floor(q); return (t < 0.3 ? t / 0.3 : (1 - t) / 0.7) - 0.5; };
   const pipe = (q) => { const d = q - Math.round(q); return Math.exp(-((d / 0.16) ** 2)) - 0.28; };
+  const facet = (q) => { const t = q - Math.floor(q); return (t < 0.44 ? t / 0.44 : (1 - t) / 0.56) - 0.5; };
   const folds = (phi, y) => {
     let f = 0, wMax = 0;
     for (let e = 0; e < nEnds; e++) {
@@ -1972,17 +1986,26 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
     }
     // long pipe folds winding round the limb where the cloth hangs slack
     const q2 = k2 * phi / TAU + y * tw2 + (nz(y, 0.7, 6, 31) - 0.5) * 2.4;
-    f += A2 * pipe(q2) * (1 - 0.5 * wMax) * sstep(0.2, 0.5, nz(y, 1.2, 9, 41));
+    f += A2 * (stiff ? 0.5 : 1) * pipe(q2) * (1 - 0.5 * wMax) * sstep(0.2, 0.5, nz(y, 1.2, 9, 41));
     // a few sharp pinched creases
     const rdg = 1 - Math.abs(2 * nz(y, 2.1, 19, 61) - 1);
     f += wr * 0.3 * Math.pow(rdg, 6);
+    if (stiff) {
+      // stiff shell: broad faces a few centimetres wide meeting in creases, one set winding each way.
+      // The faces that look back up the limb are the wider ones: they are what a low sun behind the
+      // shoulder lights, one fold after another, while the rest of the sleeve lies in its own shade.
+      const q3 = y / lam3 + s3 * 2 * phi / TAU + (nz(y, 0.8, 5, 101) - 0.5) * 1.6;
+      f += stiff * facet(q3) * (0.3 + 0.7 * sstep(0.28, 0.58, nz(y, 1.0, 6, 111)));
+      const q4 = y / (lam3 * 0.55) - s3 * 3 * phi / TAU + (nz(y, 1.3, 9, 121) - 0.5) * 2.2;
+      f += stiff * 0.32 * facet(q4) * sstep(0.42, 0.72, nz(y, 1.6, 8, 131));
+    }
     return f;
   };
   // Surface point of the garment between the ends. side: which face of a doubled ring.
   const shape = (phi, s, side, seam) => {
     const y = s * L, base = mix(r0, r1, clamp(s, 0, 1));
     cph = Math.cos(phi); sph = Math.sin(phi);
-    o.tab = 0; o.dy = 0;
+    o.tab = 0; o.dy = 0; o.loft = 0; o.f = 0;
     if (!wr) { o.r = base; o.vis = 1; return; }
     // the cuff seam wanders a little round the wrist
     if (cuffOn) o.dy = 0.005 * (nz(0, 1.6, 0, 71) - 0.5) * Math.exp(-(((s - sC) * L / 0.014) ** 2));
@@ -1999,8 +2022,9 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
     }
     let f = folds(phi, y);
     let r = base + (shell ? 0.001 : 0.0005);
-    r += wr * (shell ? 1.5 : 0.5) * (vnoise(cph * 0.9 + seed, y * 7, sph * 0.9 + 4) + 0.5 * vnoise(cph * 1.9 + seed, y * 15, sph * 1.9 + 9) - 0.75) * 1.3;
+    r += wr * (shell ? 1.5 : 0.5) * (opts.slack || 1) * (vnoise(cph * 0.9 + seed, y * 7, sph * 0.9 + 4) + 0.5 * vnoise(cph * 1.9 + seed, y * 15, sph * 1.9 + 9) - 0.75) * 1.3;
     r += (shell ? 0.005 : 0.002) * Math.pow(Math.max(0, -Math.sin(phi)), 1.5) * Math.pow(Math.sin(Math.PI * clamp(s, 0, 1)), 0.7);   // slack hangs on the -Z side
+    if (opts.lobes) r += opts.lobes * 2 * (nz(y, 2.9, 5, 141) - 0.5 + 0.5 * (nz(y, 5.3, 9, 151) - 0.5)) * (0.35 + 0.65 * Math.exp(-(((L - y) / 0.13) ** 2)));
     let vis = 1;
     for (let e = 0; e < nEnds; e++) {
       const dj = e ? L - y : y;
@@ -2018,9 +2042,11 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
       if (s === sC) { o.r = base - 0.001 + 0.0008; o.vis = 0.15; return; }   // stitched down onto the cuff
       vis -= 0.5 * Math.exp(-ys / 0.004);
     }
+    if (taut) f *= 1 - 0.85 * sstep(0.10, 0.02, taut > 0 ? L - y : y) * sstep(-0.35, 0.45, sph);
     if (seam === 2) { f -= 0.0011; vis -= 0.4; } else if (seam === 1) { f += 0.0003; vis -= 0.1; }
-    o.r = r + f;
+    o.r = r + f; o.f = f;
     o.vis = clamp(vis - clamp(-f / (wr * 0.8), 0, 1) * 0.7, 0, 1);
+    if (stiff) o.loft = sstep(0.0015, 0.0075, f);
   };
 
   // ── rows ──
@@ -2059,6 +2085,7 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
         const s = row.s;
         shape(c.phi, s, row.side, c.seam);
         r = o.r; y = s * L + o.dy; vis = o.vis; th += twist(s);
+        if (CLS === 1) cls = 1 + o.loft;
         const cs = s + row.side * 1e-4;
         if (cuffOn && cs > sC) {
           base = cuffCol; cls = cuffCls; garment = false; rg = Math.min(1, rough + 0.08);
@@ -2069,12 +2096,15 @@ export function buildLimb(length, r0, r1, colorLinear, rough, opts = {}) {
         r = row.r; y = row.y; vis = row.vis; th += twist(1); cls = 0.5;
         base = [mix(cuffCol[0], DARK[0], row.dark), mix(cuffCol[1], DARK[1], row.dark), mix(cuffCol[2], DARK[2], row.dark)];
       } else {
-        // end dome: the relief of the garment runs on over it (as if the limb continued) and dies at the pole
+        // end dome: the relief of the garment runs on over it (as if the limb continued) and dies only close
+        // to the pole, so a bent joint shows as bunched cloth with a broken outline, not as a ball
         const a = row.a, ca = Math.cos(a), far = row.kind === 2, rr = far ? r1 : r0;
         shape(c.phi, far ? 1 + rr * a / L : -rr * a / L, 0, c.seam);
         // the far dome is the taut cap over the joint, a touch proud; the start dome hides inside it
         const sc = 1 + (far ? 0.0025 : -0.002) / rr * sstep(0, 0.6, a);
-        r = (rr + (o.r - rr) * ca * ca) * ca * sc; y = far ? L + rr * Math.sin(a) * sc : -rr * Math.sin(a) * sc;
+        // broad bulges last almost to the pole; folds die sooner, and sooner still on a taut cap
+        const fk = ca * ca * ((far ? taut > 0 : taut < 0) ? ca * ca : 1);
+        r = (rr + (o.r - o.f - rr) * (wr ? Math.sqrt(ca) : ca * ca) + o.f * fk) * ca * sc; y = far ? L + rr * Math.sin(a) * sc : -rr * Math.sin(a) * sc;
         vis = o.vis * (1 - 0.5 * Math.sin(a)); th += twist(far ? 1 : 0);
         if (c.panel) base = panelCol;
         if (band && !cuffOn && far && band.to >= 1) base = band.color;

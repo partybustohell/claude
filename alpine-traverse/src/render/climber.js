@@ -57,10 +57,12 @@ centroid varying vec4 vFab;
 
 // Woven cloth reads darker and less saturated than its nominal colour: threads shadow each
 // other and their surface scatters a little colourless light.
-const float CLOTH_SELF = .5, CLOTH_SAT = 1.;
+const float CLOTH_SELF = .66, CLOTH_SAT = 1.;
 // Extra sky light and light off the sunlit slopes on shell cloth standing in shade.
 const vec2 OPEN_SHADE = vec2(1.5, .22);
 const float HIDE_SHADE = .3;
+// Share of the sun that comes through a fold of thin shell cloth standing off the limb.
+const float THROUGH = .6;
 
 // Tilt the normal by a height field h (metres) known only per fragment (after M. Mikkelsen,
 // "Bump mapping unparametrized surfaces on the GPU").
@@ -109,6 +111,7 @@ void main() {
     return;
   }
   float cloth = step(.25, vFab.z), shell = smoothstep(.6, .9, vFab.z), vis = vFab.w;
+  float loft = clamp(vFab.z - 1., 0., 1.);                   // a stiff shell fold standing off the limb
   float hide = (1. - cloth) * smoothstep(.1, .2, vFab.z);     // glove leather
 
   // ---- micro relief
@@ -124,16 +127,17 @@ void main() {
       float c1 = 1. - abs(vnoise(vec2(uv.x * .075, uv.y * .5) + 7.3) * 2. - 1.);
       float c2 = 1. - abs(vnoise(vec2(uv.x * .87 + uv.y * .5, uv.y * .87 - uv.x * .5) * vec2(.09, .62) + 21.7) * 2. - 1.);
       c2 *= c2 * smoothstep(.3, .6, vnoise(uv * .06 + 31.));
-      h += (c1 * c1 * .00030 + c2 * .00022) * shell * (1. - smoothstep(.2, .6, fw));
+      h += (c1 * c1 * .00018 + c2 * .00014) * shell * (1. - smoothstep(.2, .6, fw));
     }
     if (shell < 1.) {
       // softshell and knit are nubbly instead
       h += (vnoise(uv * 1.9 + 3.1) - .5) * .00014 * (1. - shell) * (1. - smoothstep(.15, .4, fw));
     }
-    // ripstop grid of heavier threads, then the weave itself, each fading before it would alias
+    // ripstop grid of heavier threads (barely there on a coated face), then the weave itself, each fading
+    // before it would alias
     vec2 g = abs(fract(uv) - .5);
     float grid = max(smoothstep(.34, .5, g.x), smoothstep(.34, .5, g.y)) * (1. - smoothstep(.05, .12, fw)) * shell;
-    h += grid * .00007;
+    h += grid * .000015;
     vec2 t = sin(uv * 37.7);
     float weave = t.x * t.y * (1. - smoothstep(.02, .045, fw));
     h += weave * .000025;
@@ -141,10 +145,10 @@ void main() {
     // a woven face shadows itself in direct sun: darker than the yarn, with a little colourless scatter
     // from the fibres. Under light from all round the weave gives the rest back (yarnAmb, added below).
     vec3 yarn = mix(vec3(dot(alb, vec3(.2126, .7152, .0722))), alb, CLOTH_SAT)
-      * (1. + grid * .045 + weave * .08 + fibre * mix(.26, .12, shell));
+      * (1. + grid * .01 + weave * .08 + fibre * mix(.26, .12, shell));
     float selfSh = mix(.7, CLOTH_SELF, shell);
     yarnCol = yarn;
-    alb = yarn * selfSh + mix(.009, .006, shell);
+    alb = yarn * selfSh + mix(.009, .003, shell);
     yarnAmb = yarn * (1. - selfSh) + .035 * (1. - shell);   // the nap of a softshell also scatters skylight
     // two rows of topstitching beside every seam
     float sw = fwidth(seam) + 1e-4;
@@ -214,8 +218,13 @@ void main() {
     // and facing sunlit slopes, and the cloth lets that light through. It stays far brighter than the
     // shaded snow at the feet.
     col += yarnCol * (uSkyAmb * (.3 + .7 * max(N.y, 0.)) * OPEN_SHADE.x + uBounce * OPEN_SHADE.y) * (1. - lit) * shell * s.ao;
-    // soft gloss of the coated face; softshell has none
-    float gl = pow(ndh, 22.) * .06 + pow(ndh, 90.) * .06;
+    // A fold of thin shell cloth standing clear of the arm lets a low sun through from behind: just past
+    // the terminator its crest glows in the cloth's own colour, deeper for the second pass through the dye.
+    float back = smoothstep(-.6, -.08, ndl) * (1. - smoothstep(0., .3, ndl));
+    vec3 dye = yarnCol / max(max(yarnCol.r, yarnCol.g), max(yarnCol.b, 1e-3));
+    col += yarnCol * dye * uSunCol * lit * loft * back * THROUGH * s.ao;
+    // soft sheen of the stiff coated face, wide enough to light a whole fold; softshell has none
+    float gl = pow(ndh, 9.) * .09 + pow(ndh, 40.) * .14;
     col += uSunCol * sh * smoothstep(0., .2, ndl) * gl * shell;
   } else {
     // mirror reflection of the surroundings
@@ -227,7 +236,8 @@ void main() {
     float a = max(rough * rough, .04), pw = 2. / (a * a) - 2.;
     vec3 Fh = mix(vec3(.04), vColor, metal);
     Fh += (1. - Fh) * pow(clamp(1. - vdh, 0., 1.), 5.);
-    col += uSunCol * sh * smoothstep(0., .1, ndl) * min(Fh * pow(ndh, pw) * (pw + 2.) * .125 * mix(1., .25, metal), vec3(mix(6., 2., metal)));
+    // worn glove hide and its soft-shell pads are dull: hardly any highlight of their own
+    col += uSunCol * sh * smoothstep(0., .1, ndl) * min(Fh * pow(ndh, pw) * (pw + 2.) * .125 * mix(1., .25, metal), vec3(mix(6., 2., metal))) * (1. - .8 * hide);
   }
   gl_FragColor = vec4(finish(col) * uFade, 1.);
 }
@@ -317,21 +327,23 @@ export class Climber {
       this.object.add(m);
       return m;
     };
-    // Trousers are the same dark softshell grey as the hem modelled on the boots.
-    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.31, 0.042, 0.019], CUFF = [0.21, 0.032, 0.020], TROUSER = [0.040, 0.036, 0.033];
+    // Trousers are the same dark brown-grey softshell as the hem modelled on the boots.
+    const ORANGE = [0.66, 0.175, 0.035], RUST = [0.31, 0.042, 0.019], CUFF = [0.21, 0.032, 0.020], TROUSER = [0.032, 0.025, 0.018];
     // rust panel over the top of the forearm, orange underneath
-    const SLEEVE = { wrinkle: 0.006, band: { from: 0.74, to: 0.93, color: RUST }, panel: { under: 20, top: 140 }, cuffColor: CUFF, cuffLen: 0.075, cuffKind: 'shell' };
+    const SLEEVE = { wrinkle: 0.006, stiff: 0.014, band: { from: 0.74, to: 0.93, color: RUST }, panel: { under: 20, top: 140 }, cuffColor: CUFF, cuffLen: 0.055, cuffKind: 'shell' };
     this.axe = add(buildAxe());
     this.glove = add(buildGloveOnAxe());
     this.lglove = add(buildLeftGlove());
     this.foreR = add(buildLimb(BODY.foreArm, 0.066, 0.042, ORANGE, 0.82, SLEEVE));
-    this.upperR = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006 }));
+    this.upperR = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006, stiff: 0.014 }));
     // Same sleeves on both arms: the left one shows at the frame edge when looking down.
     this.foreL = add(buildLimb(BODY.foreArm, 0.066, 0.050, ORANGE, 0.82, { ...SLEEVE, mirror: true }));
-    this.upperL = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006, mirror: true }));
+    this.upperL = add(buildLimb(BODY.upperArm, 0.076, 0.068, ORANGE, 0.82, { wrinkle: 0.006, stiff: 0.014, mirror: true }));
     this.boots = [add(buildBoot(-1)), add(buildBoot(1))];
-    this.thigh = [0, 1].map(() => add(buildLimb(BODY.thigh, 0.082, 0.064, TROUSER, 0.85, { wrinkle: 0.005, kind: 'softshell' })));
-    this.shin = [0, 1].map(() => add(buildLimb(BODY.shin, 0.064, 0.052, TROUSER, 0.85, { wrinkle: 0.005, kind: 'softshell' })));
+    // Slim softshell legs. A bent knee seen from above is cloth drawn over the kneecap, with broad bulges
+    // and the folds pushed round behind it: neither a ball nor a smooth ellipse.
+    this.thigh = [0, 1].map(() => add(buildLimb(BODY.thigh, 0.076, 0.054, TROUSER, 0.85, { wrinkle: 0.006, slack: 2.2, lobes: 0.0065, taut: 'far', kind: 'softshell' })));
+    this.shin = [0, 1].map(() => add(buildLimb(BODY.shin, 0.055, 0.048, TROUSER, 0.85, { wrinkle: 0.005, slack: 2.0, lobes: 0.003, taut: 'start', kind: 'softshell' })));
     this.torso = add(buildTorso(), true);
     // Shadow-only shoulder yokes: the trunk is one rigid piece and the shoulders give with the arms,
     // so these fill between the base of the neck and each shoulder joint.
