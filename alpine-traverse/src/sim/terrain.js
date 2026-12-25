@@ -951,13 +951,13 @@ export function basinSculpt(x, z, h) {
 //    from 500 m to 6 km, BACK2 the massif at 7 km).
 //  - What the trough left standing on its north side, a buttress with a rock
 //    needle behind it, is lowered into a foothill (FOOT).
-const HORN = { x: -1400, z: -2468, base: 400, keepW: 1.0, keepE: 0.5, tip: 0.45, r: 180, r0: 600, r1: 1400 };
+const HORN = { x: -1400, z: -2468, base: 400, keepW: 1.0, keepE: 0.5, tip: 0.35, r: 450, r0: 600, r1: 1400 };
 const SHOULDER = { x: -1850, z: -1850, r: 500, base: -300, cut: 0.2 };
-const CRAGTOP = { x: 235, z: -325, base: 30, keep: 0.75, tip: 0.5, r: 45, r0: 110, r1: 190 };
+const CRAGTOP = { x: 235, z: -325, base: 30, keep: 0.75, tip: 0.5, r: 100, r0: 110, r1: 190 };
 const BACK = { a0: 8 * DEG, a1: 16 * DEG, a2: 63 * DEG, a3: 65.5 * DEG, d0: 480, d1: 700, d2: 4800, d3: 6000, base: 0, k: 0.42 };
 const BACK2 = { a0: 50 * DEG, a1: 55 * DEG, a2: 63 * DEG, a3: 65.5 * DEG, d0: 5000, d1: 6000, d2: 9200, d3: 10200, base: 0, k: 0.4 };
 const FOOT = { a0: -67 * DEG, a1: -64 * DEG, a2: -52 * DEG, a3: -49 * DEG, d0: 2800, d1: 3200, d2: 5700, d3: 6300, base: -700, k: 0.45 };
-const horn = (H, h, r, keep) => { const out = sstep(H.r0, H.r1, r); return H.base + (h - H.base) * (lerp(keep, 1, out) + H.tip * Math.exp(-r / H.r) * (1 - out)); };
+const horn = (H, h, r, keep) => { const out = sstep(H.r0, H.r1, r); return H.base + (h - H.base) * (lerp(keep, 1, out) + H.tip * Math.max(1 - r / H.r, 0) * (1 - out)); }; // a cone: straight sides
 function peakSculpt(x, z, h) {
   const H = HORN, S = SHOULDER;
   if (h > S.base) {

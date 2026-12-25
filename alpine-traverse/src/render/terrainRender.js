@@ -174,6 +174,14 @@ uniform sampler2D uRock2N;
 #ifndef NEARTEX
 // Share of the scans' relief that a face keeps at 1.5 km and beyond.
 const float FAR_SOFT = .5;
+// Snow on far faces. SNOW_CAP: heights between which the summits turn white.
+// SNOW_PAT: weights of the scans' ledges, the bedding lenses, the gullies
+// between facets and the hollows of the ground in the pattern it follows.
+// SNOW_WANT: share of a face that is white at its foot and at 700 m, and how
+// much less on the steepest walls and on faces out of the sun.
+const vec2 SNOW_CAP = vec2(700., 980.);
+const vec4 SNOW_PAT = vec4(1.0, .60, .55, 2.2);
+const vec4 SNOW_WANT = vec4(.07, .37, .16, .08);
 // Rock facets below the resolution of the elevation data: each cell of a
 // jittered 3-D lattice is one planar facet, so the pattern keeps its
 // proportions on faces of any steepness. p in cell units. tl: the facet's own
@@ -673,7 +681,7 @@ void main() {
   // steeper the ground, the harder it is broken: open snow slopes stay whole.
   vec3 N0 = normalize(vec3(-slope.x, 1., -slope.y));
   float face = smoothstep(.5, 1.1, s0) * rockOK;
-  float w1 = smoothstep(13., 5., px), w2 = smoothstep(5.5, 2., px), w3 = smoothstep(2., .7, px);
+  float w1 = smoothstep(13., 5., px), w2 = smoothstep(8., 3., px), w3 = smoothstep(2., .7, px);
   vec3 Nf = N0;
   float gully = 0., couloir = 0.;
   if (face * (w1 + w2 + w3) > 0.) {
@@ -682,7 +690,7 @@ void main() {
     if (w1 > 0.) {
       q = wp + n0 * vec3(34., 12., -26.) + n1 * vec3(-18., 20., 16.) + dS * 7.;
       facet(FR * (q * vec3(1., .6, 1.)) / 64., tl, ed, va);
-      tp = tl * (.68 * w1);
+      tp = tl * (.68 * w1 * mix(1., .6, soft));
       gully = w1 * smoothstep(.10, .02, ed) * clamp(va * .8, -1., 1.);
       // The creases that are gullies, as wide as snow lying in them would be.
       couloir = w1 * smoothstep(.34, .08, ed) * clamp(va * 1.3, 0., 1.);
@@ -707,39 +715,45 @@ void main() {
   // ---- where the snow lies
   // The ground holds more of it higher up and on summits and crests; low
   // down, the aprons under the faces and the slopes of the glaciers are fed
-  // from above and stay white as steep as snow will lie.
-  float alt = smoothstep(-400., 600., wp.y), alt2 = smoothstep(0., 700., wp.y);
+  // from above and stay white as steep as snow will lie. The highest ground
+  // is white almost however steep it stands: the caps of the summits.
+  float alt = smoothstep(-400., 600., wp.y);
   float crest = smoothstep(.05, .18, bulge) * smoothstep(-100., 450., wp.y);
   float low = smoothstep(-500., -720., wp.y) * smoothstep(.02, -.03, bulge);
+  float cap = smoothstep(SNOW_CAP.x, SNOW_CAP.y, wp.y);
+  // The ranges beyond the basin stand in more snow than the walls around it.
+  float outer = smoothstep(3600., 5200., length(wp.xz));
   // Open slopes, caps and aprons are covered up to a limiting steepness; a
   // hollow counts as gentler than it is. Coarse data averages slopes down,
   // so its limit is lower.
-  float lim = .40 + .42 * smoothstep(-100., 600., wp.y) + .55 * crest + .40 * low;
+  float lim = .40 + .42 * smoothstep(-100., 600., wp.y) + .55 * crest + .40 * low + .70 * cap + .45 * outer;
   float st = s0 - (cv > 0. ? mix(.9, 2.4, alt) : 1.1) * cv + .20 * n0 + .10 * n1 + .45 * (1. - inI);
   float aa = .04 + .018 * px;
   float cover = 1. - smoothstep(lim - aa, lim + aa, st);
-  // Steeper ground sheds it. What stays lies on the shelves of the bedding,
-  // which dips gently: lenses of noise ninety metres long and a quarter as
-  // thick, cut by the face, make white bands that swell, thin and break off,
-  // with smaller ones between them close up. Gullies fill, hollows hold more
-  // than ribs, faces turned from the sun more than those turned to it, and
-  // there is more of it the higher the wall and the nearer a crest. One sum
-  // and one threshold: patches of every width, not lines of one.
+  // Steeper ground sheds it, and what stays follows the build of the face.
+  // It lies on the shelves of the rock: the scans' own ledges (their normals,
+  // before the softening), which the rock between is shaded by too, a few
+  // pixels long at any distance; more of them along some beds than others
+  // (lenses of noise that follow the bedding, which dips gently). It fills
+  // the gullies between the facets as lines down the face and the hollows of
+  // the ground itself. One sum and one threshold, and the threshold is set by
+  // how much of the face is to be white: most of it under a summit or a
+  // crest, less and less down the wall, least where the wall is steepest and
+  // on faces the sun does not reach at this hour (the steep dark ones).
   float wall = smoothstep(lim, lim + 1.5, st);
   // (The lattice of the noise is turned off the axes and bent, or its cells show.)
   vec2 lp = vec2(.8 * wp.x + .6 * wp.z, .8 * wp.z - .6 * wp.x) + n0 * vec2(70., -50.) + n1 * vec2(-22., 18.);
   float bedc = wp.y - .30 * wp.x + .18 * wp.z + 34. * n0 + 10. * n1;
   float fm = smoothstep(10., 5., px);
-  float lens = .5 + (vnoise3(vec3(lp.x / 56., bedc / 27., lp.y / 56.) + 7.) - .5) * (.88 - .56 * fm);
-  if (fm > 0.) lens += .62 * fm * (vnoise3(vec3(lp.x / 23., bedc / 9.5, lp.y / 23.) + 31.) - .5);
-  // The scans' own ledges (their normals, before the softening) break the
-  // edges of the patches at the scale of a few pixels.
-  lens += .20 * couloir + .10 * face * clamp(dS.y / dK, -1.1, 1.1) + clamp(cv, -.08, .12);
-  // (Faces the sun never reaches at this hour are the steep dark ones: they hold less.)
+  float pat = SNOW_PAT.y * (vnoise3(vec3(lp.x / 56., bedc / 27., lp.y / 56.) + 7.) - .5);
+  if (fm > 0.) pat += .7 * fm * (vnoise3(vec3(lp.x / 23., bedc / 9.5, lp.y / 23.) + 31.) - .5);
+  pat += SNOW_PAT.x * face * clamp(dS.y / dK, -1.1, 1.1) + SNOW_PAT.z * couloir + SNOW_PAT.w * clamp(cv, -.08, .12);
   float sunny = min(maps.r, aux.z);
-  float thr = mix(.73, .79, wall) - .25 * smoothstep(420., 950., wp.y) - .17 * crest + .07 * (1. - sunny);
-  float aL = clamp(.04 * px, .03, .25);
-  float led = smoothstep(thr - aL, thr + aL, lens);
+  float want = mix(SNOW_WANT.x, SNOW_WANT.y, smoothstep(-200., 700., wp.y)) + .30 * crest + .30 * cap + .30 * outer
+    - SNOW_WANT.z * smoothstep(1.3, 2.6, s0) - SNOW_WANT.w * (1. - sunny);
+  float thr = (.5 - want) * 1.1;
+  float aL = clamp(.016 * px, .05, .16);
+  float led = smoothstep(thr - aL, thr + aL, pat) * smoothstep(.0, .06, want);
   // And pockets: facets that lie well back, and the creases between facets.
   float fs = sF - .7 * max(gully, -.2);
   float pocket = (1. - smoothstep(lim * .62 - .05, lim * .62 + .12, fs)) * (1. - .6 * wall) * face * (1. - .5 * aux.y) * mix(.8, .5, soft) * (.55 + .45 * sunny);
@@ -772,10 +786,10 @@ void main() {
   // angle and lost part of itself there (see applyHaze).
   sh *= exp(-min(HAZE_K * HAZE_H / max(uSunDir.y, .05) * max(exp(-max(wp.y, -1100.) / HAZE_H) - 1., 0.), 2.5));
   // Grey-brown rock of one tone; the scans only mark its joints and beds.
-  float tone = 1. + mix(.55, .22, soft) * (clamp(lum, .5, 1.6) - 1.);
+  float tone = 1. + mix(.55, .45, soft) * (clamp(lum, .5, 1.6) - 1.);
   vec3 ra = vec3(.176, .168, .160) * tone * (1. + .16 * n0);
   // Close by, rock in the sun is dark; further off the air lifts it.
-  ra *= mix(vec3(1.), mix(vec3(.52, .55, .66), vec3(1.02, 1.02, 1.03), far1), sh);
+  ra *= mix(vec3(1.), mix(vec3(.52, .55, .66), vec3(1.17, 1.15, 1.13), far1), sh);
   // Far snow: warm white in the sun, the blue of the sky out of it.
   vec3 snowAlb = vec3(.900, .915, .940) * (1. + .07 * n1) * mix(vec3(1.), mix(vec3(.86, .96, 1.12), vec3(.98, 1.03, 1.13), sh), far1);
 
@@ -786,12 +800,17 @@ void main() {
   // own spacing and is cut into strokes of its own length, and the sets stand
   // in patches with open ice between.
   float ice = (1. - rk) * smoothstep(.02, .06, s0) * smoothstep(.75, .42, s0) * inI;
+  // The floor of the basin and of the trough that leads out of it: its ice
+  // is crevassed in patches whether it rolls or not.
+  float basin = smoothstep(-350., -750., wp.y) * smoothstep(.6, .3, s0);
+  float flr = basin * smoothstep(.30, .16, s0);
   float crev = 0.;
   if (ice > 0.) {
     vec2 gs = textureLod(uDemSlopeI, uvI, 3.5).xy;
     float gl = length(gs);
     vec2 gf = gs / max(gl, .02);
     float roll = textureLod(uDemMapI, uvI, 2.5).b - .5;
+    float field = smoothstep(-.004, -.032, roll) * smoothstep(.02, .05, gl);
     vec2 g = wp.xz / 170., gi = floor(g), gr = g - gi, gu = gr * gr * (3. - 2. * gr);
     float lw = max(.16, 1.3 * px / 22.), lns = 0., stk = 0.;
     for (int k = 0; k < 4; k++) {
@@ -801,20 +820,27 @@ void main() {
       float along = dot(d, vec2(-gf.y, gf.x));
       float a = dot(d, gf) / (22. * (.6 + .9 * hh.y)) + hh.x * 5. + 1.3 * n0 + .45 * n1;
       float stroke = smoothstep(.30, .55, abs(fract(along / (70. + 90. * hh.x) + hh.y * 3. + a * .13) - .5) * 2.);
-      lns += wgt * step(.3, fract(hh.x * 13.7 + hh.y * 7.1)) * stroke * (1. - smoothstep(lw * .25, lw, abs(fract(a) - .5) * 2.));
+      // Which cells carry a set: most where the ice rolls over a step, one in four on the floor.
+      float set = fract(hh.x * 13.7 + hh.y * 7.1);
+      lns += wgt * max(step(.3, set) * field, step(.74, set) * flr) * stroke * (1. - smoothstep(lw * .25, lw, abs(fract(a) - .5) * 2.));
       stk += wgt * abs(fract(along / (11. + 22. * hh.y) + hh.x * 9.) - .5);
     }
-    float field = smoothstep(-.004, -.032, roll) * smoothstep(.02, .05, gl);
-    crev = ice * field * lns * min(1., .3 / lw) * smoothstep(-.12, .03, n0 + .4 * n1) * smoothstep(60., 16., px);
+    crev = ice * lns * min(1., .3 / lw) * smoothstep(-.12, .03, n0 + .4 * n1) * smoothstep(60., 16., px);
     snowAlb *= 1. - ice * smoothstep(30., 8., px) * .10 * (stk - .25);
   }
-  snowAlb = mix(snowAlb, vec3(.26, .38, .52), crev * .85);
+  snowAlb = mix(snowAlb, vec3(.20, .30, .44), crev * .9);
   // The valley glaciers are old grey ice under a skin of snow, and the floor
   // of a basin walled in on three sides sees half the sky: darker than open
-  // snow and, out of the sun, the deep blue of what sky it does see.
-  float basin = smoothstep(-350., -750., wp.y) * smoothstep(.6, .3, s0);
-  snowAlb *= 1. + .16 * n0 * basin;
-  snowAlb *= 1. - mix(vec3(.38, .15, .0), vec3(.14), sh) * basin;
+  // snow and, out of the sun, the deep blue of what sky it does see. Down the
+  // trough (its floor falls away from the basin's) the walls stand back, the
+  // floor sees more sky and is paler and greyer; bands of dirtier and cleaner
+  // ice run along it with the flow.
+  float down = smoothstep(-900., -1050., wp.y);
+  vec2 buv = vec2(dot(wp.xz, vec2(-.276, .961)) / 1100., dot(wp.xz, vec2(.961, .276)) / 9000.);
+  float bands = texture(uSnowN, buv).x - textureLod(uSnowN, buv, 12.).x; // about the texture's own mean
+  snowAlb *= 1. + (.16 * n0 + .9 * bands * smoothstep(40., 12., px)) * basin;
+  snowAlb *= 1. - mix(mix(vec3(.38, .15, .0), vec3(.12, .06, .02), down), vec3(.14), sh) * basin;
+  snowAlb *= mix(vec3(1.), vec3(1.08, 1.0, .90), basin * down * (1. - sh));
 
   // Out of the sun, light comes from the sky and from sunlit ground across
   // the way; a steep face sees more of that ground than the sky term allows
@@ -824,15 +850,15 @@ void main() {
   // it and is less blue than the sky alone would leave it.
   float dark = 1. - sh, wf = (.07 + .93 * pow(1. - N.y, 1.5)) * dark;
   float open = 1. - smoothstep(.12, .40, mix(broad, wide.r, inI));
-  vec3 liftR = mix(mix(vec3(.5, .45, .45), vec3(5.6, 7.0, 8.3), open), mix(vec3(2.6, 2.4, 2.3), vec3(5.6, 5.7, 6.0), open), far1);
-  vec3 liftS = mix(vec3(.38, .10, -.05), vec3(.03), smoothstep(60., 600., dist)) * dark;
+  vec3 liftR = mix(mix(vec3(.5, .45, .45), vec3(5.6, 7.0, 8.3), open), mix(vec3(2.6, 2.4, 2.3), vec3(15., 17.5, 21.5), open), far1);
+  vec3 liftS = mix(mix(vec3(.38, .10, -.05), vec3(.03), smoothstep(60., 600., dist)), vec3(.24, .29, .38), far1 * (1. - basin)) * dark;
   s.alb = mix(snowAlb * (1. + liftS), ra * (1. + liftR * wf), rk);
   s.N = N;
   s.gloss = mix(.2, .1, rk);
   s.snow = 1. - rk;
   s.soft = .3;
   s.spark = 0.;
-  s.ao = maps.g * (1. - .2 * rk * clamp(1.15 - lum, 0., 1.)) * (1. - .30 * rk * max(gully, 0.)) * (1. - .45 * crev) * (1. - aux.y * clamp(aux.w * 1.6, 0., .45)) * (1. - .52 * basin * dark);
+  s.ao = maps.g * (1. - .2 * rk * clamp(1.15 - lum, 0., 1.)) * (1. - .30 * rk * max(gully, 0.)) * (1. - .45 * crev) * (1. - aux.y * clamp(aux.w * 1.6, 0., .45)) * (1. - mix(.52, .22, down) * basin * dark);
   // A long sight line to ground in shadow still runs mostly through sunlit
   // air: the further off, the more of the bright haze it gathers.
   hazeLit = mix(mix(.25, .6, far1), 1., broad);
@@ -1047,7 +1073,13 @@ export class TerrainRender {
       const W = nx + 3; // padded by one lattice point on each side for normals
       const H = new Float32Array(W * (nz + 3));
       const RL = new Float32Array(W * (nz + 3));
-      const hx0 = (prev.x0 - b.x0) / c, hx1 = (prev.x1 - b.x0) / c, hz0 = (prev.z0 - b.z0) / c, hz1 = (prev.z1 - b.z0) / c;
+      // The hole for the finer level, in whole lattice points. (Left as the
+      // quotients, one of them comes out a hair under a whole number at
+      // level 7: the lattice row on that edge of the hole then counts as
+      // inside it and is left out, and the row of cells beside it is built
+      // on vertices that do not exist: a strip of ground missing and, where
+      // a driver draws such triangles at all, a fan of slivers across the view.)
+      const hx0 = Math.round((prev.x0 - b.x0) / c), hx1 = Math.round((prev.x1 - b.x0) / c), hz0 = Math.round((prev.z0 - b.z0) / c), hz1 = Math.round((prev.z1 - b.z0) / c);
       for (let j = -1; j <= nz + 1; j++) for (let i = -1; i <= nx + 1; i++) {
         if (i > hx0 + 1 && i < hx1 - 1 && j > hz0 + 1 && j < hz1 - 1) continue; // inside the hole
         const k = (j + 1) * W + i + 1;
