@@ -15,8 +15,9 @@ export const BODY = {
 };
 const REACH = BODY.upperArm + BODY.foreArm + BODY.grip;
 const AXE_TILT_MAX = 35 * DEG;
-const CRAMPON_PRESS = [[0.036, -0.026], [0.036, 0.026], [0, -0.026], [0, 0.026], [0, 0]];   // sole prints that add up to the crampon's: [ahead, to the right] m
-const CRAMPON_STAND = 0.012;
+const FRAME_UNDER = 0.004;   // m the crampon frame lies below the sole: that is what presses the print
+const HOLLOW_MIN = 0.02;     // m a trodden line has to lie below the snow beside it to be followed
+const PRESS_TIME = 0.1;      // s before touchdown over which the snow gives under the sole, not all at once
 const ARM_BACK = 0.2;   // m the free hand goes back when fully stooped
 const PICK_YAW = 42;   // the pick's heading left of the way the trunk faces, degrees
 const NECK_COMFORT = 70 * DEG;
@@ -114,7 +115,7 @@ export class Player {
     const a = mk(pl), b = mk(pr);
     this.feet = a.x <= b.x ? [a, b] : [b, a];
     if (Math.abs(a.x - b.x) < 0.06) { this.feet[0].x -= 0.04; this.feet[1].x += 0.04; }
-    for (let s = 0; s < 2; s++) this._press(this.feet[s], s === 0 ? -1 : 1, 0);
+    for (let s = 0; s < 2; s++) { const f = this.feet[s]; I.stampBoot(f.x, f.z, f.yaw, s === 0 ? -1 : 1, f.y - FRAME_UNDER, { rim: 0 }); }
 
     this.torsoYaw = 0;
     this.headYaw = -14 * DEG;
@@ -484,7 +485,9 @@ export class Player {
         const mx = (U.x + tx) * 0.5, mz = tz;
         let sw = 0, su = 0;
         for (let u = -0.45; u <= 0.451; u += 0.05) {
-          const d = -I.offset(mx + R[0] * u, tz + R[1] * u) - 0.04;
+          const qx = mx + R[0] * u, qz = tz + R[1] * u;
+          // (The groove up the bank is wide and shallow: it is followed all the same.)
+          const d = Math.max(0, -I.offset(qx, qz) - HOLLOW_MIN);
           if (d > 0) { sw += d; su += d * u; }
         }
         if (sw > 0.25) {
@@ -559,7 +562,7 @@ export class Player {
       g.steep = steep;
       g.lift = clamp(Math.max(0.07, maxS + 0.06) + CLIMB_LIFT * steep, 0.07, 0.42);
       g.out = SWING_OUT * g.lift * side;
-      g.phase = 'swing'; g.foot = s; g.t = 0;
+      g.phase = 'swing'; g.foot = s; g.t = 0; g.press = undefined;
       g.dur = (0.5 + 0.1 * rng() + 0.06 * clamp(sd, 0, 1) + 0.2 * clamp(g.lift - 0.12, 0, 0.3) + CLIMB_T * steep) * (realign ? 0.75 : 1);
       g.from = from;
       g.to = { x: tx, y: yT, z: tz, yaw: yawT, pitch, roll };
@@ -571,23 +574,14 @@ export class Player {
     return false;
   }
 
-  // A crampon is wider and longer than the sole it is strapped to, and on trodden snow its points
-  // hold the sole a little off the floor of the print: the boot presses the outline of the frame
-  // and front points, CRAMPON_STAND below the sole.
-  _press(f, side, rim) {
-    const I = this.w.imprints, fx = -Math.sin(f.yaw), fz = -Math.cos(f.yaw), rx = Math.cos(f.yaw), rz = -Math.sin(f.yaw);
-    for (const [a, b] of CRAMPON_PRESS) {
-      I.stampBoot(f.x + fx * a + rx * b, f.z + fz * a + rz * b, f.yaw, side, f.y - CRAMPON_STAND, { rim, points: a === 0 && b === 0 });
-    }
-  }
-
   _plant(ev) {
     const g = this.g, I = this.w.imprints, T = this.w.terrain, rng = this.w.rng;
     const s = g.foot, foot = this.feet[s], to = g.to, side = s === 0 ? -1 : 1;
     foot.x = to.x; foot.y = to.y; foot.z = to.z; foot.yaw = to.yaw; foot.pitch = to.pitch; foot.roll = to.roll;
     foot.planted = true;
     const onRock = g.rock > 0.5;
-    if (!onRock) this._press(foot, side, g.comp < 0.5 ? 1 : 0.25);
+    // (No ring of crumbs on trodden snow, and a low one on loose snow.)
+    if (!onRock) I.stampBoot(foot.x, foot.z, foot.yaw, side, foot.y - FRAME_UNDER, { rim: g.comp < 0.5 ? 0.3 : 0 });
     foot.print = g.print || (onRock ? null : I.addPrint({ x: to.x, z: to.z, yaw: to.yaw, y: to.y, fresh: true }));
     const stepLen = Math.hypot(to.x - g.from.x, to.z - g.from.z);
     this.walked += stepLen * 0.5;
@@ -665,7 +659,7 @@ export class Player {
           f.yaw = this.torsoYaw; f.pitch = 0; f.roll = 0;
           f.x = this.px + this.R[0] * side * 0.1; f.z = this.pz + this.R[1] * side * 0.1;
           f.y = I.surface(f.x, f.z) - 0.09;
-          this._press(f, side, 1);
+          I.stampBoot(f.x, f.z, f.yaw, side, f.y - FRAME_UNDER, { rim: 1 });
           f.print = I.addPrint({ x: f.x, z: f.z, yaw: f.yaw, y: f.y, fresh: true });
           f.planted = true;
           ev.push({ type: 'foot', side, x: f.x, y: f.y, z: f.z, comp: 0, rock: 0, len: 0.2, yaw: f.yaw, kick: true });
@@ -732,6 +726,20 @@ export class Player {
       this._updateSlide(dt, ev);
     } else if (g.phase === 'swing') {
       g.t += dt / g.dur;
+      // The print opens under the descending boot: the floor goes down with the sole.
+      if (!(g.rock > 0.5)) {
+        const lead = Math.min(0.5, PRESS_TIME / g.dur);
+        if (g.t > 1 - lead && g.t < 1) {
+          const I = this.w.imprints, to = g.to, floor = to.y - FRAME_UNDER;
+          if (g.press === undefined) {
+            // From the highest snow under the sole: a step kicked into a slope starts at the toe.
+            let top = floor;
+            for (let q = -0.15; q < 0.19; q += 0.055) top = Math.max(top, I.surface(to.x - Math.sin(to.yaw) * q, to.z - Math.cos(to.yaw) * q));
+            g.press = top - floor + 0.01;
+          }
+          I.stampBoot(to.x, to.z, to.yaw, g.foot === 0 ? -1 : 1, floor + g.press * (1 - (g.t - (1 - lead)) / lead), { rim: 0 });
+        }
+      }
       const t = clamp(g.t, 0, 1), e = smooth(Math.pow(t, lerp(1, CLIMB_EARLY, g.steep || 0)));
       const f = this.feet[g.foot], a = g.from, b = g.to;
       const arc = Math.sin(Math.PI * t), out = g.out * arc * arc;
