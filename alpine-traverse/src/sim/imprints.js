@@ -6,6 +6,7 @@
 import { sstep, clamp, lerp, makeRng } from './mathx.js';
 import { noise2, hash2 } from './noise.js';
 import { trackX, ROUTE, pads } from './terrain.js';
+import { crestLip } from './terrain.js';
 
 export const IMP = { x0: -5.12, z0: -36.96, cell: 0.01, nx: 1024, nz: 4096 };
 IMP.x1 = IMP.x0 + IMP.nx * IMP.cell;
@@ -56,6 +57,22 @@ function worley(x, z, out) {
     }
   }
   out[0] = f1; out[1] = f2; out[2] = id;
+}
+
+// Sastrugi: the hard snow of the crest cut by the wind into wedges that lie along it in
+// lanes a hand or two wide. Each has a blunt nose toward the wind and a tail that narrows
+// and sinks away from it; its top is a sharp line. 0 .. 1.
+function sastrugi(x, z) {
+  const al = 0.8 * x - 0.6 * z, cr = 0.6 * x + 0.8 * z;
+  const lane = cr * 5.2 + 0.9 * noise2(al * 0.5 + 9.1, cr * 0.9 - 3.3);
+  const k0 = Math.floor(lane), g = lane - k0;
+  const s = al * (1.0 + 1.1 * hash2(k0, 211)) + 13.7 * hash2(k0, 97) + 0.35 * noise2(al * 1.3 + k0 * 3.7, cr * 2.1);
+  const m0 = Math.floor(s), f = s - m0;
+  const hh = hash2(k0 * 13 + m0, 53);
+  if (hh < 0.3) return 0; // a gap in the row
+  const d = Math.abs(g - 0.38 - 0.24 * hash2(m0, k0 * 7 + 5)) / (0.38 * (1 - 0.75 * f));
+  if (d >= 1) return 0;
+  return ((hh - 0.3) / 0.7) * (f < 0.1 ? f / 0.1 : 1 - (f - 0.1) / 0.9) * (1 - d);
 }
 
 export class ImprintField {
@@ -1115,6 +1132,95 @@ export class ImprintField {
         const x = t + side * off;
         if (T.rockAt(x, z) > 0.05) continue;
         plate(x, z, pa, pb, (r6 - 0.5) * 3.1, Math.min(0.09, 0.02 + pa * (0.35 + 0.5 * r7)), 0.7 * (r4 - 0.5), 0.7 * (r7 - 0.5), 0.01 + 0.008 * r2, r6 * 1000, 0.3);
+      }
+    }
+    this._windCut(seed);
+  }
+
+  // The crest past the step, clear of the line. There the snow is hard and the wind has
+  // cut it: what the passes above have laid on it (pads, lumps, crumbs, round plates) is
+  // all but swept off, and in its place lie sastrugi, a thin crust, and along the margins
+  // of the trodden strip a few angular blocks of broken crust. Nothing changes within a
+  // boot's length of the line, in the band right of it where the axe goes in, or on the
+  // ground left of the line that the outcrop stands on.
+  _windCut(seed) {
+    const T = this.terrain, c = IMP.cell, nx = IMP.nx, h = this.h, m = this.m, half2 = nx >> 1;
+    const zEnd = ROUTE.trackEndZ, Z0 = -6.05;
+    const jA = Math.max(2, Math.floor((zEnd - 0.9 - IMP.z0) / c) & ~1), jB = Math.min(IMP.nz - 3, Math.ceil((Z0 - IMP.z0) / c));
+    // 1 where the ground is the wind's, 0 where it is the line's.
+    const clear = (u, z) => {
+      const k = sstep(Z0, Z0 - 0.7, z) * sstep(zEnd - 0.9, zEnd + 0.3, z) * (u < 0 ? sstep(0.46, 0.58, -u) : sstep(0.58, 0.7, u));
+      return u < 0 && z < -16.2 ? k * (1 - sstep(-16.2, -17.0, z) * sstep(-24.4, -23.6, z)) : k;
+    };
+    // On every second cell each way: [how much of what lies there is swept off, what the wind has cut].
+    const row = (j, K, R) => {
+      K.fill(0); R.fill(0);
+      const z = IMP.z0 + (j + 0.5) * c, t = trackX(z), lp = crestLip(z);
+      if (clear(-1, z) <= 0 && clear(1, z) <= 0) return;
+      const rocky = Math.abs(z - ROUTE.outcropZ) < 3.6;
+      const IA = Math.max(1, Math.floor((t - 2.3 - IMP.x0) / c) >> 1), IB = Math.min(half2 - 2, (Math.ceil((t + 2.7 - IMP.x0) / c) >> 1) + 1);
+      for (let I = IA; I <= IB; I++) {
+        const x = IMP.x0 + (2 * I + 0.5) * c, u = x - t;
+        let cl = clear(u, z);
+        if (cl <= 0) continue;
+        if (rocky) { const rk = T.rockAt(x, z); if (rk > 0) cl *= Math.max(0, 1 - rk * 3); if (cl <= 0) continue; }
+        // The smooth face below the right shoulder keeps its fine crust; so does the flank below the left lip.
+        const top = u < 0 ? sstep(lp + 0.45, lp + 0.05, -u) : sstep(2.3, 1.6, u);
+        K[I] = 0.85 * cl * top;
+        // Sastrugi: none on the smooth snow right of the line where the step comes up,
+        // lighter out on the shoulder, and in patches everywhere.
+        const sg = cl * top * (u < 0 ? 1 : sstep(-7.4, -8.4, z) * (1 - 0.5 * sstep(1.1, 1.6, u))) * (0.3 + 0.7 * sstep(-0.35, 0.15, noise2(x * 0.62 + 5.1, z * 0.62 - 2.3)));
+        const n1 = noise2(x * 12.3 + 1.7, z * 12.3);
+        R[I] = (sg > 0.02 ? sg * 0.055 * (sastrugi(x, z) - 0.12) : 0) + cl * top * 0.006 * ((n1 < 0 ? -n1 : n1) - 0.22);
+      }
+    };
+    const lay = (j, Ka, Kb, Ra, Rb) => {
+      const z = IMP.z0 + (j + 0.5) * c, t = trackX(z), o = j * nx;
+      const iA = Math.max(2, Math.floor((t - 2.32 - IMP.x0) / c)), iB = Math.min(nx - 3, Math.ceil((t + 2.72 - IMP.x0) / c));
+      for (let i = iA; i <= iB; i++) {
+        const I = i >> 1;
+        const k = i & 1 ? 0.25 * (Ka[I] + Ka[I + 1] + Kb[I] + Kb[I + 1]) : 0.5 * (Ka[I] + Kb[I]);
+        if (k <= 0) continue;
+        // Exactly nothing where the line's ground begins, whatever the neighbours say.
+        const u = IMP.x0 + (i + 0.5) * c - t;
+        if (u < 0 ? u > -0.46 : u < 0.58) continue;
+        h[o + i] = h[o + i] * (1 - k) + (i & 1 ? 0.25 * (Ra[I] + Ra[I + 1] + Rb[I] + Rb[I + 1]) : 0.5 * (Ra[I] + Rb[I]));
+      }
+    };
+    let Ka = new Float32Array(half2), Kb = new Float32Array(half2), Ra = new Float32Array(half2), Rb = new Float32Array(half2);
+    row(jA, Ka, Ra);
+    for (let j = jA; j <= jB; j += 2) {
+      row(Math.min(j + 2, jB), Kb, Rb);
+      lay(j, Ka, Ka, Ra, Ra);
+      if (j < jB) lay(j + 1, Ka, Kb, Ra, Rb);
+      let sw = Ka; Ka = Kb; Kb = sw; sw = Ra; Ra = Rb; Rb = sw;
+    }
+    // Blocks of broken crust along the margins of the strip: angular, level on top, tilted.
+    const rb = makeRng(seed * 9173 + 11);
+    const N = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let z = Z0 - 0.5; z > zEnd + 0.4; z -= 0.11) {
+      const side = rb() < 0.55 ? -1 : 1, r1 = rb(), r2 = rb(), r3 = rb(), r4 = rb(), r5 = rb();
+      if (r1 > 0.62) continue;
+      const a = r2 < 0.2 ? 0.09 + 0.05 * r3 : 0.035 + 0.05 * r3, R = a * 1.15;
+      const off = (side < 0 ? 0.47 : 0.59) + R + 0.34 * r4 * r4, x = trackX(z) + side * off;
+      if (clear(side * (off - R), z) < 1 || T.rockAt(x, z) > 0.05) continue;
+      // Five sides, no two alike.
+      let ang = r5 * 6.283;
+      for (let q = 0; q < 5; q++) { ang += 0.9 + 0.75 * hash2(q + 3.1, r5 * 977); N[2 * q] = Math.cos(ang) / (a * (0.6 + 0.4 * hash2(q + 9.7, r3 * 733))); N[2 * q + 1] = Math.sin(ang) / (a * (0.6 + 0.4 * hash2(q + 1.3, r4 * 577))); }
+      const hh = 0.02 + a * (0.25 + 0.45 * r1 / 0.62), ta = 0.5 * (r2 - 0.5), tb = 0.5 * (r4 - 0.5);
+      const i0 = Math.max(1, Math.floor((x - R - IMP.x0) / c)), i1 = Math.min(nx - 2, Math.ceil((x + R - IMP.x0) / c));
+      const j0 = Math.max(jA, Math.floor((z - R - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((z + R - IMP.z0) / c));
+      const base = Math.min(this.offset(x, z), this.offset(x + 0.5 * a, z), this.offset(x - 0.5 * a, z), this.offset(x, z + 0.5 * a), this.offset(x, z - 0.5 * a));
+      for (let j = j0; j <= j1; j++) {
+        const pz = IMP.z0 + (j + 0.5) * c - z;
+        for (let i = i0; i <= i1; i++) {
+          const px = IMP.x0 + (i + 0.5) * c - x;
+          let e = 0;
+          for (let q = 0; q < 5; q++) { const d = px * N[2 * q] + pz * N[2 * q + 1]; if (d > e) e = d; }
+          if (e >= 1) continue;
+          const k = j * nx + i, top = base + hh + ta * px + tb * pz;
+          if (top > h[k]) { const w = sstep(0, 0.012, (1 - e) * a); h[k] += (top - h[k]) * w; if (0.2 * w > m[k]) m[k] = 0.2 * w; }
+        }
       }
     }
   }
