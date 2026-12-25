@@ -89,7 +89,7 @@ const FAR_PLANTS = [[0.36, 0.95], [0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.3
 // gives HEAD_GIVE m [level, vertical] and the eye carries the rest; the eyes hold the ground they
 // rest on, so the head tips against what is left by HEAD_HOLD of the angle it subtends at that
 // ground. Nothing is added to a level look at far ground.
-const HEAD_TAU = 0.5, HEAD_PULL = 1.5, HEAD_GIVE = [0.02, 0.02], HEAD_LEASH = 0.1, HEAD_HOLD = 0.4;
+const HEAD_TAU = 0.5, HEAD_PULL = 1.5, HEAD_GIVE = [0.02, 0.02], HEAD_LEASH = 0.1, HEAD_HOLD = 0.3;
 // The head is never quite level: a slow irregular roll (rad at full size, about 0.3-0.6 Hz) from the
 // world's seeded noise, most of it held back while walking straight with the eyes on the footing.
 const ROLL_WANDER = 0.036, ROLL_FOOTING = 0.65;
