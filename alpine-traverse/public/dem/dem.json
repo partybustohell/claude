@@ -1,0 +1,31 @@
+{
+ "source": "Mapzen/AWS Terrain Tiles (terrarium): ArcticDEM 5 m mosaic v2.0 (Polar Geospatial Center, NSF-OPP awards 1043681, 1559691, 1542736; created from DigitalGlobe, Inc. imagery) and USGS 3DEP/NED 1/3 arc-second (public domain)",
+ "lat": 62.771892,
+ "lon": -151.763163,
+ "forwardAz": 229.0,
+ "east": 0.0,
+ "north": 0.0,
+ "mirror": 1,
+ "vscale": 1.5,
+ "groundElevation": 1909.32421875,
+ "sourceZoom": [
+  13,
+  10
+ ],
+ "inner": {
+  "n": 2048,
+  "cell": 10.0,
+  "x0": -10240.0,
+  "z0": -10240.0,
+  "hmin": -2299.0,
+  "hmax": 2915.0
+ },
+ "outer": {
+  "n": 1024,
+  "cell": 100.0,
+  "x0": -51200.0,
+  "z0": -51200.0,
+  "hmin": -2851.0,
+  "hmax": 6324.0
+ }
+}

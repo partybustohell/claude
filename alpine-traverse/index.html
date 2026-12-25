@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alpine Traverse</title>
+<meta name="claude:search" content="Alpine Traverse is a first-person mountaineering game: walk a narrow snow ridge with WASD, look with the mouse, and hold the left button to plant an ice axe. It renders a sunlit alpine crest with deep boot tracks, a rock buttress and distant peaks, in the style of helmet-camera footage. Also called a climbing simulator or walking simulator.">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: #000; cursor: crosshair; outline: none; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="view" tabindex="0"></canvas></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
