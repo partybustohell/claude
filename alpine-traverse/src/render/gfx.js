@@ -64,8 +64,9 @@ vec4 cirrus(vec3 d, vec2 p, vec2 q, float fw) {
   float cover = patches * .45 + .58 * exp(-dot(c0, c0) / 3.6) - .47;
   if (cover <= 0.) return vec4(0.);
   cover = smoothstep(0., .22, cover);
-  float flock = smoothstep(.44, .72, vnoise(q * vec2(1.7, 6.5) + 13.1));
-  float amount = cover * (.004 + .25 * flock);
+  // (Fewer tails than cells that could hold one, and those in a few dense flocks.)
+  float flock = smoothstep(.56, .76, vnoise(q * vec2(1.7, 6.5) + 13.1));
+  float amount = cover * (.001 + .17 * flock);
   float strands = tails(q + vec2(1.77, .93), vec2(.30, .060), amount, fw, 3.)
     + .14 * tails(q + vec2(5.31, 2.79), vec2(.62, .130), amount, fw, 9.)
     + .60 * tails(q + vec2(10.03, 5.27), vec2(.19, .032), amount, fw, 17.);
@@ -90,6 +91,14 @@ vec4 cirrus(vec3 d, vec2 p, vec2 q, float fw) {
 void main() {
   vec3 d = normalize(vDir);
   vec3 col = skyColor(d);
+  // The reference film's sky is deepest a quarter of the way round from the
+  // sun and well above the horizon (where clear air scatters least toward the
+  // eye and what it scatters is polarised): there it is under half as bright
+  // as the same height opposite the sun. And its horizon opposite the sun is
+  // a shade darker and warmer than the band the sky model draws.
+  float cgs = dot(d, uSunDir);
+  col *= 1. - vec3(.70, .62, .48) * (smoothstep(-.60, -.12, cgs) * (1. - smoothstep(.15, .70, cgs)) * smoothstep(.25, .55, d.y));
+  col *= mix(vec3(1.), vec3(.93, .89, .85), exp(-max(d.y, 0.) * 30.) * smoothstep(.2, -.5, cgs));
   vec2 p = d.xz / (max(d.y, 0.) + .12);
   vec2 q = vec2(dot(p, vec2(-.906, -.423)), dot(p, vec2(.423, -.906)));
   float fw = max(length(dFdx(q)), length(dFdy(q)));
