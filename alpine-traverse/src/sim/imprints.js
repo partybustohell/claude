@@ -32,7 +32,7 @@ const STAIR = 0.04, EDGE_LIFT = 0.5;
 const BAND_DEPTH = 0.05, BAND_LEFT = 0.125;
 // How hard-packed the floor of that groove counts (the near snow draws packed snow with the
 // scan of a trampled track, boot treads and all; the film's groove is smooth).
-const BAND_PACK = 0.3;
+const BAND_PACK = 1;
 // Along the crest the trodden line is no trench: prints a few fingers deep in a strip that is
 // hardly below the snow beside it, with low clods between and beside them.
 const CREST_DEPTH = 0.02, CREST_PACK = 0.3, CREST_SINK = 0.8, CREST_CLODS = 0.4;

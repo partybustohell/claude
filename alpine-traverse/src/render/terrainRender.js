@@ -148,7 +148,7 @@ const vec2 SNOW_SUN = vec2(.80, 1.11); // the sun's falloff with angle on snow: 
 const float SNOW_SHADE = .63;  // share of the shared ambient term that reaches level snow in shadow
 const float SNOW_FORM = .35;   // how much less of it reaches the steep sides of clods and plates in shadow
 const vec3 SNOW_GRAIN = vec3(1.6, .8, .6); // how strongly ripples and crust, the scanned grain, and the walls of prints show by the sky's light in shadow
-const vec3 PACK_SHADE = vec3(.88, .95, 1.0); // trodden snow in shadow against loose snow
+const vec3 PACK_SHADE = vec3(.58, .66, .72); // trodden snow in shadow against loose snow
 const vec2 TRENCH_OCC = vec2(.25, .42); // sky lost on the floor of the trodden line, and the least any hollow keeps
 const float TRENCH_LIFT = .25; // the trodden line in a wide shadow: how much more of the sky's light it shows than its walls and prints, shaded one by one, add up to
 const vec2 SNOW_SELF = vec2(.15, .55); // sun on the modelled surface (as it comes out of SNOW_SUN) from which grazing snow counts as in its own shade, and where that ends
@@ -557,7 +557,7 @@ void main() {
   float fFine = smoothstep(.0036, .0012, px);
   vec2 texF = vec2(.8 * gb.x - .6 * gb.y, .6 * gb.x + .8 * gb.y) * (1. - .5 * im) * fFine;
   vec2 texS = ga * 1.15 * smoothstep(.024, .006, px) * (1. - im) + texF;
-  texS += gt * 1.9 * im;
+  texS += gt * 1.9 * im * (1. - .5 * comp);
   slope += (micro * .45 + texS) * snowHere * rough;
   vec3 N = normalize(vec3(-slope.x, 1., -slope.y));
   float texA = mix(dot(texture(uSnowD, qa).rgb, vec3(.333)) / .39, dot(texture(uCrustD, qt).rgb, vec3(.333)) / .485, im);
@@ -715,7 +715,7 @@ void main() {
   // Trodden snow is crushed and glazed: the sun comes back off its surface
   // nearly as white as off loose snow, but the sky's light goes in deeper and
   // comes out weaker and bluer. In shade the track is a dark blue band.
-  albS *= mix(vec3(1.), PACK_SHADE, im * inShade * (1. - .7 * litA));
+  albS *= mix(vec3(1.), PACK_SHADE, im * inShade * (1. - .35 * litA));
   s.alb += (albS - snowAlb) * s.snow;
   s.ao *= ambK;
   nearAdd *= albS * s.snow;
