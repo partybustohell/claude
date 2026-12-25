@@ -352,6 +352,9 @@ export class ImprintField {
       const wStart = sstep(-3.0, -1.9, z);
       const wCrest = sstep(-4.9, -5.9, z);
       const wBank = 1 - wStart - wCrest;
+      // The band keeps its width and its packed snow to the top of the bank, where its floor has
+      // already come up to the strip's.
+      const wBand = 1 - wStart - sstep(-5.6, -6.2, z);
       const wRest = sstep(ROUTE.restZ + 1.3, ROUTE.restZ + 0.3, z) * sstep(zEnd - 0.6, zEnd + 0.5, z);
       const endFade = sstep(zEnd - 0.5, zEnd + 0.6, z);
       const halfW = halfWidth(z, wStart, wBank, wCrest, wRest);
@@ -365,7 +368,7 @@ export class ImprintField {
       // deep line a shelf of old slabs a boot wide, where the low sun reaches,
       // with the line cutting into it in rounded bays.
       const wT = sstep(-2.6, -1.9, z);
-      const bay = (wT > 0 ? wT * (0.1 * sstep(0.0, 0.55, noise2(z * 1.9 + 7.7, 3.1)) - TRENCH_IN) : 0) + wBank * (BAND_LEFT + 0.035 * noise2(z * 2.3 + 4.1, 7.7));
+      const bay = (wT > 0 ? wT * (0.1 * sstep(0.0, 0.55, noise2(z * 1.9 + 7.7, 3.1)) - TRENCH_IN) : 0) + wBand * (BAND_LEFT + 0.035 * noise2(z * 2.3 + 4.1, 7.7));
       const halfL = halfW + wT * (0.27 + 0.06 * noise2(z * 1.3 + 4.4, 2.2));
       // At the start whole slabs have broken out of the left edge: angular
       // bites of every size, open to the trench, deepest at the middle of each.
@@ -463,7 +466,7 @@ export class ImprintField {
         // Trodden firm a boot's width beyond the hollow as well: a stray step there holds.
         // (Not right of the groove up the bank, where the firm snow ends at the cut.)
         const firm = 0.5 * (uu > 0 && wBank > 0 ? lerp(sstep(0.18, 0.12, d), sstep(0.08, 0.02, d), wBank) : sstep(0.18, 0.12, d));
-        this.m[k] = endFade * Math.max(inside * (wStart * 0.62 + wBank * BAND_PACK + wCrest * CREST_PACK), shelf * wT * 0.62, Math.min(1, Math.max(0, rim) * 22) * 0.5, firm);
+        this.m[k] = endFade * Math.max(inside * (wStart * 0.62 + wBand * BAND_PACK + (1 - wStart - wBand) * CREST_PACK), shelf * wT * 0.62, Math.min(1, Math.max(0, rim) * 22) * 0.5, firm);
       }
     }
 
