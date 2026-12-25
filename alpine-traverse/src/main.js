@@ -41,7 +41,7 @@ gfx.resize(cw, ch);
 addEventListener('resize', () => { [cw, ch] = fit(); gfx.resize(cw, ch); });
 
 const extras = [];
-let audio = null;
+let audio = null, audioState = null;
 const loadExtras = async () => {
   if (!params.has('nobody')) {
     try { const m = await import('./render/climber.js'); const c = new m.Climber(gfx); gfx.add(c); extras.push(c); } catch (e) { console.warn('climber unavailable', e); }
@@ -49,7 +49,7 @@ const loadExtras = async () => {
   }
   try { const m = await import('./render/snowfx.js'); const s = new m.SnowFx(gfx, world); gfx.add(s); extras.push(s); } catch (e) { console.warn('snowfx unavailable', e); } // snowfx
   if (!params.has('mute')) {
-    try { const m = await import('./audio/audio.js'); audio = new m.AudioEngine(); input.onGesture = () => audio.start(); } catch (e) { console.warn('audio unavailable', e); }
+    try { const m = await import('./audio/audio.js'); audio = new m.AudioEngine(); audioState = m.audioState; input.onGesture = () => audio.start(); } catch (e) { console.warn('audio unavailable', e); }
   }
 };
 
@@ -109,14 +109,7 @@ function draw(alpha, dt) {
   const e0 = past[LAG - 1], e1 = LAG > 1 ? past[LAG - 2] : prev; // LAG ticks before prev and cur
   for (let i = 0; i < POSE.SIZE; i++) { mix[i] = prev[i] + (cur[i] - prev[i]) * alpha; mixE[i] = e0[i] + (e1[i] - e0[i]) * alpha; }
   gfx.render(mix, dt, mixE);
-  if (audio && audio.running) {
-    const p = world.player;
-    audio.update(dt, {
-      wind: world.windExposure(), exertion: p.exertion, tense: p.tense, fade: p.fade,
-      sliding: p.slide && p.slide.mode === 'slide' ? Math.min(1, Math.hypot(p.slide.vx, p.slide.vz) / 3) : 0,
-      moving: p.g.phase === 'swing',
-    });
-  }
+  if (audio && audio.running) audio.update(dt, audioState(world)); // src/audio/scene.js
 }
 
 function frame(now) {
