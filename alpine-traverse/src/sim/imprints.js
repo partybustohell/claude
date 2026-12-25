@@ -5,7 +5,7 @@
 
 import { sstep, clamp, lerp, makeRng } from './mathx.js';
 import { noise2, hash2 } from './noise.js';
-import { trackX, ROUTE, pads } from './terrain.js';
+import { trackX, ROUTE, pads, wallLack } from './terrain.js';
 
 export const IMP = { x0: -5.12, z0: -36.96, cell: 0.01, nx: 1024, nz: 4096 };
 IMP.x1 = IMP.x0 + IMP.nx * IMP.cell;
@@ -19,17 +19,39 @@ const BUILT = new WeakMap();
 // as it is: what is added later (broken crust, changes to the crumbs) keeps clear of it.
 const AXE_BAND = 0.56;
 
-// Crampon point positions on the sole: [across, along] in metres, toe at +along.
+// The trench at the start: depth of the walked line along its right wall, depth of the wide
+// shelf of old slabs left of it (shallow: the low sun comes in over the right wall onto it),
+// and how much narrower than the groove elsewhere the deep line is on its left.
+const TRENCH_DEPTH = 0.17, SHELF_DEPTH = 0.03, TRENCH_IN = 0.015;
+// Up the bank: how far the back of a kicked tread lies below its front, and how much of the
+// rounded bank right of the groove is built up to a clean edge.
+const STAIR = 0.04, EDGE_LIFT = 0.5;
+// The groove up the bank: its depth under the snow beside it before the stairs are cut, and
+// how much further it reaches left of the line than right (the bank falls away to the left,
+// and that is the side boots slide to).
+const BAND_DEPTH = 0.05, BAND_LEFT = 0.125;
+// How hard-packed the floor of that groove counts (the near snow draws packed snow with the
+// scan of a trampled track, boot treads and all; the film's groove is smooth).
+const BAND_PACK = 1;
+// Along the crest the trodden line is no trench: prints a few fingers deep in a strip that is
+// hardly below the snow beside it, with low clods between and beside them.
+const CREST_DEPTH = 0.02, CREST_PACK = 0.3, CREST_SINK = 0.8, CREST_CLODS = 0.4;
+
+// Crampon point positions under the boot: [across, along] in metres, toe at +along. Five down
+// each rail, where the tips come out beyond the sole edge, and the two front points.
 const POINTS = [
-  [-0.03, -0.115], [0.03, -0.115], [-0.036, -0.055], [0.036, -0.055],
-  [-0.042, 0.03], [0.042, 0.03], [-0.038, 0.09], [0.038, 0.09],
-  [-0.017, 0.148], [0.017, 0.148],
+  [-0.054, 0.134], [0.054, 0.134], [-0.064, 0.078], [0.064, 0.078], [-0.06, 0.034], [0.06, 0.034],
+  [-0.052, -0.072], [0.052, -0.072], [-0.042, -0.136], [0.042, -0.136], [-0.019, 0.186], [0.019, 0.186],
 ];
 
-// Signed "distance" to the boot sole outline (negative inside), metres across.
+// Signed "distance" to the outline a boot leaves with its crampon on (negative inside), metres
+// across: the sole and the steel frame round it, the front points ahead of the toe. Widest at
+// the ball, 35 cm long, its middle a little ahead of the boot's.
+export const SOLE = { half: 0.175, mid: 0.015, wide: 0.063 };
 function soleSD(a, b) {
-  const w = 0.049 + 0.006 * Math.sin(a * 10.5 + 0.5);
-  const e = Math.cbrt(Math.abs(a / 0.156) ** 3 + Math.abs(b / w) ** 3);
+  a -= SOLE.mid;
+  const w = SOLE.wide + 0.005 * Math.sin(a * 10.5 + 0.66);
+  const e = Math.cbrt(Math.abs(a / SOLE.half) ** 3 + Math.abs(b / w) ** 3);
   return (e - 1) * w;
 }
 
@@ -120,13 +142,15 @@ export class ImprintField {
 
   // ---------------------------------------------------------------- stamps
 
-  // Press a boot sole into the snow so its underside rests at floorY.
-  // yaw: heading of the toe. side: -1 left, +1 right. opts.rim scales the
-  // pushed-up edge, opts.points adds crampon punctures.
+  // Press a boot into the snow so that the underside of its crampon frame rests at floorY.
+  // yaw: heading of the toe. side: -1 left, +1 right. opts.rim scales the pushed-up edge,
+  // opts.points adds the punctures of the crampon points, opts.pitch tips the sole (rise per
+  // metre toward the toe: an old step kicked into a slope, worn down to the lie of it),
+  // opts.wall is the half-width of the wall (wider: an old print with its edge worn round).
   stampBoot(x, z, yaw, side, floorY, opts = {}) {
-    const rim = opts.rim ?? 1, points = opts.points ?? true, quiet = opts.quiet ?? false;
+    const rim = opts.rim ?? 1, points = opts.points ?? true, quiet = opts.quiet ?? false, pitch = opts.pitch ?? 0, wall = opts.wall ?? 0.006, pack = opts.pack ?? 1;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
-    const R = 0.24, c = IMP.cell;
+    const R = 0.27, c = IMP.cell;
     const i0 = Math.floor((x - R - IMP.x0) / c), i1 = Math.ceil((x + R - IMP.x0) / c);
     const j0 = Math.floor((z - R - IMP.z0) / c), j1 = Math.ceil((z + R - IMP.z0) / c);
     if (i0 < 1 || j0 < 1 || i1 >= IMP.nx - 1 || j1 >= IMP.nz - 1) return;
@@ -141,22 +165,23 @@ export class ImprintField {
         if (sd > 0.07) continue;
         const k = j * IMP.nx + i;
         const cur = this.h[k];
-        const target = floorY - T.height(px, pz);
-        if (sd < 0.012) {
-          const w = sstep(0.012, -0.01, sd);
-          let t = target + 0.004 * noise2(px * 90, pz * 90);
+        const target = floorY + pitch * a - T.height(px, pz);
+        if (sd < wall) {
+          // The wall of a fresh print is cut clean: a centimetre from floor to rim.
+          const w = sstep(wall, -0.7 * wall, sd);
+          let t = target + 0.003 * noise2(px * 90, pz * 90);
           if (points) {
             for (let n = 0; n < POINTS.length; n++) {
               const qx = b - POINTS[n][0], qz = a - POINTS[n][1];
               const q = qx * qx + qz * qz;
-              if (q < 0.0004) t -= 0.02 * Math.exp(-q / 0.00009);
+              if (q < 0.0005) t -= 0.026 * Math.exp(-q / 0.00011);
             }
           }
           if (t < cur) this.h[k] = lerp(cur, t, w);
-          if (w > this.m[k]) this.m[k] = w;
+          if (w * pack > this.m[k]) this.m[k] = w * pack;
         } else if (rim > 0 && cur > target + 0.025) {
           // Crumbs pushed up around a fresh hole in undisturbed snow.
-          const g = Math.exp(-(((sd - 0.026) / 0.018) ** 2));
+          const g = Math.exp(-(((sd - 0.024) / 0.016) ** 2));
           const n = 0.5 + 0.5 * noise2(px * 55 + 3, pz * 55);
           this.h[k] = cur + rim * 0.016 * g * n * n;
           const mm = 0.55 * g;
@@ -319,27 +344,32 @@ export class ImprintField {
     const zEnd = ROUTE.trackEndZ, zBeg = IMP.z1 - 0.2;
     const j0 = Math.floor((zEnd - 0.8 - IMP.z0) / c), j1 = IMP.nz - 2;
     const zone = (z) => { const s = sstep(-3.0, -1.9, z), k = sstep(-4.9, -5.9, z); return [s, 1 - s - k, k]; };
-    const halfWidth = (z, wStart, wBank, wCrest, wRest) => (wStart * 0.215 + wBank * 0.2 + wCrest * 0.25 + wRest * 0.5) * (1 + 0.2 * noise2(z * 1.7, 3.3) + 0.2 * wCrest * noise2(z * 0.57, 9.4));
+    // Half-width of the hollow. Up the bank it hardly changes; on the crest it swells and narrows.
+    const halfWidth = (z, wStart, wBank, wCrest, wRest) => (wStart * 0.215 + wBank * 0.2 + wCrest * 0.24 + wRest * 0.5) * (1 + (0.2 - 0.14 * wBank - 0.08 * wStart) * noise2(z * 1.7, 3.3) + 0.15 * wCrest * noise2(z * 0.57, 9.4));
     for (let j = j0; j <= j1; j++) {
       const z = IMP.z0 + (j + 0.5) * c;
       const tx = trackX(z);
       const wStart = sstep(-3.0, -1.9, z);
       const wCrest = sstep(-4.9, -5.9, z);
       const wBank = 1 - wStart - wCrest;
+      // The band keeps its width and its packed snow to the top of the bank, where its floor has
+      // already come up to the strip's.
+      const wBand = 1 - wStart - sstep(-5.6, -6.2, z);
       const wRest = sstep(ROUTE.restZ + 1.3, ROUTE.restZ + 0.3, z) * sstep(zEnd - 0.6, zEnd + 0.5, z);
       const endFade = sstep(zEnd - 0.5, zEnd + 0.6, z);
       const halfW = halfWidth(z, wStart, wBank, wCrest, wRest);
-      const depth = wStart * 0.17 + wBank * 0.085 + wCrest * 0.05 * (1 + 0.35 * noise2(z * 0.9, 8.1));
-      const soft = 0.033 + 0.035 * wCrest; // half-width of the wall
+      // At the start the walked line is a deep slot along the right wall of a wide, shallow
+      // trench. Up the bank the groove is a worn band two boots wide, a few fingers below
+      // the snow beside it; on the crest a churned trough.
+      const depth = wStart * TRENCH_DEPTH + wBank * BAND_DEPTH + wCrest * CREST_DEPTH * (1 + 0.3 * noise2(z * 0.9, 8.1));
+      // Half-width of the walls: the right one is cut clean, the left one worn round.
+      const softR = wStart * 0.02 + wBank * 0.015 + wCrest * 0.055, softL = wStart * 0.033 + wBank * 0.06 + wCrest * 0.065;
       // At the start (wT) the trench is trodden out to the left: beside the
       // deep line a shelf of old slabs a boot wide, where the low sun reaches,
-      // with the line cutting into it in rounded bays. The line itself, where
-      // the climber's prints lie, is as it was.
+      // with the line cutting into it in rounded bays.
       const wT = sstep(-2.6, -1.9, z);
-      const bay = wT > 0 ? wT * 0.16 * sstep(0.0, 0.55, noise2(z * 1.9 + 7.7, 3.1)) : 0;
+      const bay = (wT > 0 ? wT * (0.1 * sstep(0.0, 0.55, noise2(z * 1.9 + 7.7, 3.1)) - TRENCH_IN) : 0) + wBand * (BAND_LEFT + 0.035 * noise2(z * 2.3 + 4.1, 7.7));
       const halfL = halfW + wT * (0.27 + 0.06 * noise2(z * 1.3 + 4.4, 2.2));
-      // In places the right wall is lower by a hand, and the sun comes in over it.
-      const gap = wT > 0 ? wT * 0.06 * sstep(0.1, 0.5, noise2(z * 1.45 - 3.3, 6.6)) : 0;
       // At the start whole slabs have broken out of the left edge: angular
       // bites of every size, open to the trench, deepest at the middle of each.
       let rowBite = 0, rowShift = 0, rowDeep = 0;
@@ -355,14 +385,22 @@ export class ImprintField {
       for (let i = Math.max(1, iA); i <= Math.min(IMP.nx - 2, iB); i++) {
         const x = IMP.x0 + (i + 0.5) * c;
         const u = x - tx;
-        let uu = u + 0.035 * noise2(x * 7.1, z * 7.1) + 0.014 * noise2(x * 23, z * 23);
+        let uu = u + (0.035 - (u > 0 ? 0.02 * wBank : 0)) * noise2(x * 7.1, z * 7.1) + 0.014 * noise2(x * 23, z * 23);
         // The left margin is ragged where the snow is soft; the right edge is cut clean.
         if (u < 0) uu -= (0.07 * wBank + 0.06 * wCrest) * Math.max(0, noise2(z * 3.3 + 2.2, x * 1.7 + 4.1) + 0.25);
-        let bite = 0;
+        let bite = 0, nick = 0;
         if (rowBite > 0 && u < -0.1 && u > -0.6) { bite = rowBite; uu += bite * rowShift; }
+        // The right wall of the trench at the start has pieces broken out of its top as well:
+        // angular nicks a hand deep, each down to a ledge.
+        // (Never as far out as the snow the axe goes into.)
+        if (wStart > 0.01 && u > 0.1 && u < 0.3) {
+          worley(x / 0.1 + 31 + 0.8 * noise2(z * 3.1, 4.4), z / 0.13 + 57, w3);
+          if (w3[2] > 0.5) { nick = wStart * sstep(0.0, 0.12, w3[1] - w3[0]) * Math.min(0.02 + 0.08 * (w3[2] - 0.5), 0.285 - halfW); uu -= nick; }
+        }
         const d = uu < 0 ? -uu - halfW - bay : uu - halfW;
         if (d > 0.3 + halfL - halfW) continue;
         const k = j * IMP.nx + i;
+        const soft = uu < 0 ? softL : softR;
         const inside = sstep(soft, -soft + 0.003, d);
         let floor = 0, rim = 0;
         if (inside > 0) {
@@ -370,47 +408,65 @@ export class ImprintField {
           // A bite goes down through the wall to the level of the floor.
           // Some stop on a ledge half way down.
           if (bite > 0) floor -= bite * (0.2 - 0.13 * sstep(-2.1, -3.5, z)) * sstep(0.19, 0.33, -u) * rowDeep;
+          // (So does a nick in the right wall.)
+          if (nick > 0) floor *= 1 - 0.6 * sstep(halfW - 0.03, halfW + 0.02, u) * Math.min(1, nick / 0.03);
           if (wStart > 0.01) {
             // Cracked crust on the floor of the trench, under the loose slabs.
             worley(x / 0.25 + 40, z / 0.25 + 40, w3);
             const crack = sstep(0.0, 0.16, w3[1] - w3[0]);
             floor += wStart * ((w3[2] * 0.035 - 0.01) * crack + 0.03 * noise2(x * 7, z * 7) + 0.012 * noise2(x * 23, z * 23));
             // In the bays the floor rises to the left, paved like the shelf.
-            if (wT > 0 && u < -0.2) { const o = sstep(0.2, 0.26, -u); floor = floor * (1 - wT * 0.45 * sstep(0.2, 0.4, -u)) + wT * o * (0.05 * pads(x, z, 0.2, 0.26, 31, 0.3) - 0.015); }
+            if (wT > 0 && u < -0.2) { const o = sstep(0.2, 0.26, -u); floor = floor * (1 - wT * 0.45 * sstep(0.2, 0.4, -u)) + wT * o * (0.04 * pads(x, z, 0.2, 0.26, 31, 0.3) - 0.012); }
           }
-          if (wBank > 0.01) floor += wBank * (0.07 * Math.abs(noise2(x * 9, z * 6)) + 0.03 * Math.abs(noise2(x * 21, z * 17)) + 0.012 * noise2(x * 47, z * 47));
+          if (wBank > 0.01) {
+            // The steps kicked up the bank have worn into a staircase the width of the groove:
+            // each tread lies back from the slope and ends uphill in a riser. No two treads are
+            // alike, none runs straight across, and the left boots' end of one is not level
+            // with the right boots' end.
+            const ph = -z / 0.335 + 0.55 * u + 0.3 * noise2(z * 0.9, 1.9) + 0.16 * noise2(x * 3.1 + 5.5, z * 3.1), ks = Math.floor(ph), f = ph - ks;
+            floor -= wBank * STAIR * (0.55 + 0.45 * hash2(ks * 5, 61)) * (f < 0.76 ? f / 0.76 : sstep(1, 0.76, f));
+            // Crushed snow: lumps a hand across pressed flat, crumbs between them.
+            // Crushed smooth, with soft clods a hand across lying on it here and there.
+            worley(x / 0.13 + 71, z / 0.16 + 23, w3);
+            const clod = w3[2] > 0.62 ? Math.max(0, 1 - (w3[0] / 0.5) ** 2) : 0;
+            floor += wBank * (0.022 * noise2(x * 6.1 + 1.7, z * 4.9) + 0.03 * (w3[2] - 0.5) * clod * clod);
+          }
           if (wCrest > 0.01) {
             // Trodden clods: a rounded cap in each cell, drawn out along the line.
             worley(x / 0.15 + 11, z / 0.19 + 7, w3);
             const cap = Math.max(0, 1 - (w3[0] / 0.6) ** 2);
-            floor += wCrest * (0.07 * Math.max(0, w3[2] - 0.3) * cap * cap + 0.04 * Math.abs(noise2(x * 5.5, z * 4.2)) + 0.012 * noise2(x * 21, z * 21));
+            floor += wCrest * (0.04 * Math.max(0, w3[2] - 0.3) * cap * cap + 0.02 * Math.abs(noise2(x * 5.5, z * 4.2)) + 0.006 * noise2(x * 21, z * 21));
           }
         }
         if (inside < 1) {
           const g = Math.exp(-(((d - 0.06) / (0.045 + 0.05 * wCrest)) ** 2));
           if (g > 0.004) {
             const lump = Math.max(0, noise2(x * 17, z * 17));
-            rim = g * (0.012 + 0.05 * lump * lump) * (wStart * (1 - 0.7 * wT) + wBank * 0.45 + wCrest * 0.5);
+            // (Up the bank the spoil lies along the left margin; the right edge is a clean cut.)
+            rim = g * (0.012 + 0.05 * lump * lump) * (wStart * (1 - 0.7 * wT) * (uu < 0 ? 1 : 0.3) + wBank * (uu < 0 ? 0.6 : 0.12) + wCrest * 0.5);
             if (wCrest > 0.01) {
               // Pushed-up lumps along the margins of the crest line, here and there.
               worley(x / 0.21 + 3, z / 0.24 + 19, w3);
               const cap = Math.max(0, 1 - (w3[0] / 0.56) ** 2);
-              rim += g * wCrest * (0.16 - 0.06 * sstep(-6.2, -7.0, z)) * Math.max(0, w3[2] - 0.45) * cap * cap;
+              rim += g * wCrest * CREST_CLODS * (0.16 - 0.06 * sstep(-6.2, -7.0, z)) * Math.max(0, w3[2] - 0.45) * cap * cap;
             }
           }
         }
+        // The right edge of the groove is a clean cut: the snow beside it stands up to the cut
+        // instead of rolling down into it.
+        if (inside < 1 && uu > 0) rim += (EDGE_LIFT + 0.35 * wStart) * wallLack(u, z) * sstep(0, 0.02, d);
         let shelf = 0;
-        if (wT > 0 && inside < 1) {
-          if (uu < 0) {
-            // The shelf: old slabs trodden flat, each a hand or two across and a
-            // little higher or lower than the next; its outer lip is worn round.
-            shelf = sstep(0.09, -0.085, -uu - halfL);
-            if (shelf > 0) rim = lerp(rim, -(0.115 + 0.02 * noise2(z * 1.1 + 8.8, x * 1.3)) + 0.055 * pads(x, z, 0.2, 0.26, 31, 0.3) - 0.02 + 0.006 * noise2(x * 9, z * 9), shelf * wT);
-          } else if (gap > 0) rim -= gap * sstep(0.42, 0.27, u);
+        if (wT > 0 && inside < 1 && uu < 0) {
+          // The shelf: old slabs trodden flat, each a hand or two across and a
+          // little higher or lower than the next; its outer lip is worn round.
+          shelf = sstep(0.09, -0.085, -uu - halfL);
+          if (shelf > 0) rim = lerp(rim, -(SHELF_DEPTH + 0.015 * noise2(z * 1.1 + 8.8, x * 1.3)) + 0.05 * pads(x, z, 0.2, 0.26, 31, 0.3) - 0.014 + 0.006 * noise2(x * 9, z * 9), shelf * wT);
         }
         this.h[k] = endFade * (inside * floor + (1 - inside) * rim);
         // Trodden firm a boot's width beyond the hollow as well: a stray step there holds.
-        this.m[k] = endFade * Math.max(inside * 0.62, shelf * wT * 0.62, Math.min(1, Math.max(0, rim) * 22) * 0.5, 0.5 * sstep(0.18, 0.12, d));
+        // (Not right of the groove up the bank, where the firm snow ends at the cut.)
+        const firm = 0.5 * (uu > 0 && wBank > 0 ? lerp(sstep(0.18, 0.12, d), sstep(0.08, 0.02, d), wBank) : sstep(0.18, 0.12, d));
+        this.m[k] = endFade * Math.max(inside * (wStart * 0.62 + wBand * BAND_PACK + (1 - wStart - wBand) * CREST_PACK), shelf * wT * 0.62, Math.min(1, Math.max(0, rim) * 22) * 0.5, firm);
       }
     }
 
@@ -440,20 +496,41 @@ export class ImprintField {
       this.stampBlock(sx, z, a, b, deco.range(-1.5, 1.5), rd ? 0.5 * h : h, tip * deco.range(-0.45, 0.45), tip * deco.range(-0.5, 0.5), deco() * 1000, rd ? 0.03 : 0.016, rd ? Math.min(this.offset(sx, z), this.offset(sx + 0.8 * a, z), this.offset(sx + 0.4 * a, z)) : undefined, rd);
       z -= deco.range(0.04, 0.22) * (1 + 1.5 * (1 - wS));
     }
+    // The shelf left of the line is a jumble of them: plates and blocks of crust of every
+    // size, tilted, lying against and over each other, their tops in the sun.
+    const jum = makeRng(seed * 5471 + 3);
+    for (let z = zBeg - 0.05; z > -2.95; z -= jum.range(0.02, 0.075)) {
+      const on = sstep(-2.95, -2.1, z), r1 = jum(), r2 = jum(), r3 = jum(), r4 = jum(), r5 = jum(), r6 = jum(), r7 = jum();
+      if (r1 > on) continue;
+      const big = r2 < 0.16, a = big ? 0.12 + 0.1 * r3 : 0.035 + 0.075 * r3 * r3 + 0.02 * r4, b = a * (0.5 + 0.45 * r4);
+      // From the lip of the deep line out to the foot of the drift.
+      // (Clear of the walked line: nothing here lies where the boots go.)
+      const off = Math.max(0.13 + 0.4 * r5 + (big ? 0.05 : 0), Math.hypot(a, b) + 0.1);
+      const tip = big ? 0.35 : 0.8;
+      this.stampBlock(trackX(z) - off, z, a, b, (r6 - 0.5) * 3.1, (big ? 0.025 + 0.035 * r7 : 0.02 + 0.05 * r7) * (0.6 + 0.4 * on), tip * (r5 - 0.5), tip * (r7 - 0.5), r6 * 1000, r4 < 0.6 ? 0.035 : 0.014, undefined, r4 < 0.6);
+    }
     // A few chunks along the ragged left margin of the bank.
     for (let z = -3.2; z > -5.4; z -= deco.range(0.15, 0.55)) {
       const a = deco.range(0.05, 0.13);
-      this.stampBlock(trackX(z) - deco.range(0.16 + a, 0.5), z, a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), deco.range(0.035, 0.09), deco.range(-0.3, 0.3), deco.range(-0.3, 0.3), deco() * 1000, 0.03, undefined, true);
+      this.stampBlock(trackX(z) - deco.range(0.3 + a, 0.6), z, a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), deco.range(0.035, 0.09), deco.range(-0.3, 0.3), deco.range(-0.3, 0.3), deco() * 1000, 0.03, undefined, true);
     }
 
+    // A step kicked into the bank long ago is no level shelf any more: its floor has worn
+    // down to most of the slope it was cut in. (Rise per metre toward the toe; 0 on easy ground.)
+    const g2 = [0, 0];
+    const worn = (x, z, yaw) => { T.gradient(x, z, 0.15, g2); const sl = -g2[0] * Math.sin(yaw) - g2[1] * Math.cos(yaw); return 0.86 * sl * sstep(0.25, 0.55, sl); };
+    // (Where the bank is steep nothing is left of it but its tread in the staircase.)
+    const STEEP = 0.86 * 0.6;
     // Older prints, half filled in: they overlap the line in no order.
     for (let pass = 0; pass < 3; pass++) {
       let z = -3.0 - deco.range(0, 0.4), side = pass % 2 === 0 ? -1 : 1;
       while (z > zEnd + 0.3) {
         const [, wBank, wCrest] = zone(z);
         const x = trackX(z) + deco.range(-1, 1) * (0.09 * wBank + 0.17 * wCrest);
-        const y = T.height(x, z) - deco.range(0.05, 0.1);
-        this.stampBoot(x, z, deco.range(-0.4, 0.4), side, y, { rim: 0.6, points: false, quiet: true });
+        const sunk = deco.range(0.05, 0.1), yaw = deco.range(-0.4, 0.4), pitch = worn(x, z, yaw);
+        // (In the groove up the bank: a dimple in its floor, no more.)
+        const y = T.height(x, z) + lerp(-sunk, this.offset(x, z) - 0.25 * sunk, wBank);
+        if (pitch < STEEP) this.stampBoot(x, z, yaw, side, y, { rim: 0.6 * (1 - wBank), points: false, quiet: true, pitch, wall: 0.02 + 0.015 * wBank });
         z -= deco.range(0.25, 0.6);
         side = -side;
       }
@@ -471,10 +548,11 @@ export class ImprintField {
         const yaw = -Math.atan(tan) + side * -0.1 + rng.range(-0.09, 0.09);
         const x = tx + side * rng.range(0.045, 0.085) + rng.range(-0.015, 0.015) + (pass > 1 ? rng.range(-0.05, 0.05) : 0);
         const base = T.height(x, z);
-        const sink = onBank ? rng.range(0.075, 0.105) : z < -5.6 ? rng.range(0.085, 0.125) : rng.range(0.17, 0.215);
+        const sink = onBank ? 0.5 * rng.range(0.075, 0.105) : z < -5.6 ? CREST_SINK * rng.range(0.085, 0.125) : rng.range(0.17, 0.215);
         const y = Math.min(base + offset(x, z) - 0.02, base - sink);
-        this.stampBoot(x, z, yaw, side, y, { rim: 0.3, points: true, quiet: true });
-        this.addPrint({ x, z, yaw, y, fresh: false });
+        const pitch = worn(x, z, yaw), dep = base + offset(x, z) - y;
+        if (pitch < STEEP) this.stampBoot(x, z, yaw, side, y, { rim: onBank ? 0 : 0.3, points: !onBank, quiet: true, pitch, wall: onBank ? 0.03 : 0.013, pack: onBank ? BAND_PACK : 1 });
+        this.addPrint({ x, z, yaw, y, fresh: false, pitch: pitch < STEEP ? pitch : -1, dep });
         if (Math.abs(z) > 0.55 && hash2(this.prints.length, 91) < 0.42) buried.push(x, z, offset(x + 0.13 * side, z + 0.05));
         z -= onBank ? rng.range(0.27, 0.32) : rng.range(0.35, 0.46);
         side = -side;
@@ -483,7 +561,9 @@ export class ImprintField {
     // Some of them have since been buried again: a slab has slid over the
     // print, or the hole has filled with crumbs, up to the level beside it.
     for (let n = 0; n < buried.length; n += 3) {
-      const x = buried[n], z = buried[n + 1], lvl = Math.min(-0.02, buried[n + 2]) + deco.range(-0.01, 0.015);
+      // (At the start the level beside it is the shelf, a hand above the walked line: there the
+      // slab lies on the floor of the line, not across it.)
+      const x = buried[n], z = buried[n + 1], lvl = Math.min(-0.02, buried[n + 2], -0.7 * TRENCH_DEPTH * sstep(-2.9, -2.3, z)) + deco.range(-0.01, 0.015);
       const [wStart] = zone(z);
       const a = deco.range(0.09, 0.17);
       if (wStart > 0.5) this.stampBlock(x + deco.range(-0.04, 0.04), z + deco.range(-0.06, 0.06), a, a * deco.range(0.55, 0.9), deco.range(-1.5, 1.5), 0, deco.range(-0.12, 0.12), deco.range(-0.12, 0.12), deco() * 1000, 0.016, lvl);
@@ -496,7 +576,7 @@ export class ImprintField {
       const side = rng() < 0.5 ? -1 : 1, yaw = rng.range(-2.6, 2.6);
       const y = T.height(x, z) - rng.range(0.07, 0.12);
       this.stampBoot(x, z, yaw, side, y, { rim: 0.8, points: true, quiet: true });
-      this.addPrint({ x, z, yaw, y, fresh: false });
+      this.addPrint({ x, z, yaw, y, fresh: false, pitch: 0, dep: 0.03 });
     }
     // Axe punctures beside the track, on the right.
     for (let z = zBeg - 0.4; z > zEnd + 0.5; z -= rng.range(0.6, 1.05)) {
@@ -515,6 +595,7 @@ export class ImprintField {
     }
     const jS = Math.floor((-3.0 - IMP.z0) / c);
     this._soften(j0, jS, (z) => 0.7 * sstep(-3.4, -5.4, z) * sstep(zEnd - 0.6, zEnd + 0.6, z));
+    this._collapse();
 
     // Clods kicked out of the line on the crest: chunks of every size, singly
     // and in heaps, along its sides and margins; more of them on the left.
@@ -556,6 +637,35 @@ export class ImprintField {
     this._mark(0, 0, IMP.nx - 1, IMP.nz - 1);
   }
 
+  // No old print is a clean hole any more. Its walls have crumbled into it and spindrift has
+  // settled on its floor: what is left is a soft dent a finger or two above the floor the
+  // boot once stood on. A boot set into it now goes through that to the old floor, and
+  // leaves a print of its own.
+  _collapse() {
+    const T = this.terrain, c = IMP.cell, nx = IMP.nx, h = this.h, R = 0.27;
+    for (let n = 0; n < this.prints.length; n++) {
+      const p = this.prints[n];
+      if (p.pitch < 0) continue;   // on the steep bank: never stamped
+      // (Never up to the floor around it: it is still the hollow boots are set in.)
+      const fill = Math.min(0.016 + 0.03 * hash2(n * 7.3, 51), 0.5 * p.dep), bank = Math.min(0.022, 0.35 * p.dep);
+      const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+      const i0 = Math.max(1, Math.floor((p.x - R - IMP.x0) / c)), i1 = Math.min(nx - 2, Math.ceil((p.x + R - IMP.x0) / c));
+      const j0 = Math.max(1, Math.floor((p.z - R - IMP.z0) / c)), j1 = Math.min(IMP.nz - 2, Math.ceil((p.z + R - IMP.z0) / c));
+      for (let j = j0; j <= j1; j++) {
+        const pz = IMP.z0 + (j + 0.5) * c;
+        for (let i = i0; i <= i1; i++) {
+          const px = IMP.x0 + (i + 0.5) * c, dx = px - p.x, dz = pz - p.z;
+          const a = dx * fx + dz * fz, sd = soleSD(a, dx * -fz + dz * fx);
+          if (sd > 0.03) continue;
+          // Deepest along the middle; banked up against the walls.
+          const lvl = p.y + p.pitch * a + fill + 0.4 * fill * noise2(px * 37 + n, pz * 37) + bank * sstep(-0.05, 0.005, sd) - T.height(px, pz);
+          const k = j * nx + i;
+          if (lvl > h[k]) h[k] = lerp(h[k], lvl, sstep(0.03, -0.005, sd));
+        }
+      }
+    }
+  }
+
   // ------------------------------------------------------------ fine relief
   //
   // Both passes below only add to what buildTrack() has made, and neither
@@ -587,23 +697,6 @@ export class ImprintField {
     const { tx, half } = this._rows(halfWidth);
     const zEnd = ROUTE.trackEndZ, zTop = -6.6;
     const jA = Math.floor((zEnd - IMP.z0) / c), jB = Math.floor((zTop - IMP.z0) / c);
-    // Cells under the soles of the registered prints stay as they are.
-    const W = 96, taken = new Uint8Array((jB - jA + 1) * W);
-    for (const p of this.prints) {
-      if (p.z > zTop + 0.3 || p.z < zEnd - 0.3) continue;
-      const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
-      const j0 = Math.floor((p.z - 0.2 - IMP.z0) / c), j1 = Math.ceil((p.z + 0.2 - IMP.z0) / c);
-      for (let j = Math.max(jA, j0); j <= Math.min(jB, j1); j++) {
-        const pz = IMP.z0 + (j + 0.5) * c, i0 = Math.round((tx[j] - IMP.x0) / c) - W / 2;
-        const qc = Math.round((p.x - IMP.x0) / c) - i0;
-        for (let q = Math.max(0, qc - 18); q < Math.min(W, qc + 19); q++) {
-          const px = IMP.x0 + (i0 + q + 0.5) * c, dx = px - p.x, dz = pz - p.z;
-          const a = dx * fx + dz * fz, b = dx * -fz + dz * fx;
-          if (soleSD(a, b) < 0.016) taken[(j - jA) * W + q] = 1;
-        }
-      }
-    }
-    const free = (i, j) => { const q = i - (Math.round((tx[j] - IMP.x0) / c) - W / 2); return q < 0 || q >= W || !taken[(j - jA) * W + q]; };
     // A clod: rounded block, flat-topped when big, lying on what is there.
     const clod = (x, z, a, b, yaw, hh, edge, sd) => {
       const cs = Math.cos(yaw), sn = Math.sin(yaw), R = Math.hypot(a, b) + 0.02;
@@ -614,7 +707,6 @@ export class ImprintField {
       for (let j = j0; j <= j1; j++) {
         const pz = IMP.z0 + (j + 0.5) * c;
         for (let i = Math.max(1, i0); i <= Math.min(nx - 2, i1); i++) {
-          if (!free(i, j)) continue;
           const px = IMP.x0 + (i + 0.5) * c, dx = px - x, dz = pz - z;
           const p = dx * cs + dz * sn, q = -dx * sn + dz * cs, ap = p / a, aq = q / b;
           const e = roundE(ap, aq, k1, k2);
@@ -630,17 +722,16 @@ export class ImprintField {
       const j = Math.floor((z - IMP.z0) / c), hw = half[j], t = tx[j];
       const on = sstep(zTop, zTop - 0.5, z) * sstep(zEnd + 0.4, zEnd + 1.2, z);
       const side = rnd() < 0.52 ? -1 : 1, q = rnd(), r5 = rnd(), r6 = rnd(), r7 = rnd(), r8 = rnd(), r9 = rnd();
-      if (rnd() < on) {
+      if (rnd() < on * CREST_CLODS) {
         if (q < 0.36) {
           // Along the margins: what each boot has shouldered aside.
           // Broken plates, wider than they are high: a knob in this sun throws a spike of shadow.
           const big = r5 < 0.4, a = big ? 0.085 + 0.075 * r6 : 0.05 + 0.04 * r6;
-          clod(t + side * (hw + (r7 - 0.35) * 0.2 + a * 0.3), z, a, a * (0.6 + 0.35 * r8), (r9 - 0.5) * 3, a * (0.4 + 0.35 * r8), a * 0.75, r9 * 1000);
+          clod(t + side * (hw + (r7 - 0.35) * 0.2 + a * 0.3), z, a, a * (0.6 + 0.35 * r8), (r9 - 0.5) * 3, 0.7 * a * (0.4 + 0.35 * r8), a * 0.75, r9 * 1000);
         } else {
           // Between the prints: crumbs and knobs, trodden half flat on the line itself.
           const r = 0.03 + 0.05 * r6 * r6, u = (r7 * 2 - 1) * (hw + 0.05);
-          const jj = Math.floor((z - IMP.z0) / c), ii = Math.floor((t + u - IMP.x0) / c);
-          if (free(ii, jj)) this.stampLump(t + u, z, r, r * (0.35 + 0.4 * r8) * (Math.abs(u) < 0.15 ? 0.6 : 1), 1 + 0.6 * r5, r9 * 3.14, 0.4);
+          this.stampLump(t + u, z, r, r * (0.35 + 0.4 * r8) * (Math.abs(u) < 0.15 ? 0.6 : 1), 1 + 0.6 * r5, r9 * 3.14, 0.4);
         }
       }
       z -= 0.006 + 0.016 * rnd();
@@ -950,31 +1041,6 @@ export class ImprintField {
         return (shd[k] * (1 - a) + shd[k + 1] * a) * (1 - b) + (shd[k + snx] * (1 - a) + shd[k + snx + 1] * a) * b;
       };
       const j0 = Math.max(jA, Math.floor((SZ0 + 0.1 - IMP.z0) / c)), j1 = Math.min(jB, Math.ceil((-1.6 - IMP.z0) / c));
-      // The trench up the bank is wider than the steps kicked in it: a hand's
-      // breadth either side the crust is crushed and glazed by knees, shafts and
-      // sliding boots, a finger or two below the snow beside it, its edge ragged.
-      // (Nothing nearer the line than MARGIN_IN: the kicked steps are as they were.)
-      const MARGIN_IN = 0.2;
-      for (let j = j0; j <= j1; j++) {
-        const z = IMP.z0 + (j + 0.5) * c, t = tx[j], row = j * nx, wm = sstep(-2.2, -2.9, z) * sstep(-6.4, -5.9, z);
-        if (wm <= 0) continue;
-        for (let side = -1; side <= 1; side += 2) {
-          const edge = 0.255 + 0.04 * noise2(z * 2.3 + side * 7.1, 3.3) + 0.018 * noise2(z * 7.7, 5.1 + side);
-          const iA = Math.floor((t + side * (side < 0 ? edge : MARGIN_IN) - IMP.x0) / c), iB = Math.ceil((t + side * (side < 0 ? MARGIN_IN : edge) - IMP.x0) / c);
-          for (let i = Math.max(1, iA); i <= Math.min(nx - 2, iB); i++) {
-            const x = IMP.x0 + (i + 0.5) * c, au = side * (x - t);
-            if (au <= MARGIN_IN) continue;
-            const w = wm * sstep(MARGIN_IN, MARGIN_IN + 0.025, au) * sstep(edge, edge - 0.035, au);
-            if (w <= 0) continue;
-            // Only where the snow beside the trench lies level: a rim of spoil or a hole stays as it is.
-            const k = row + i, cur = h[k], lv = cur < 0 ? sstep(-0.03, -0.012, cur) : sstep(0.03, 0.012, cur);
-            if (lv <= 0) continue;
-            const d = -(0.011 + 0.013 * pads(x, z, 0.085, 0.11, 41, 0.3)) * w * lv;
-            if (d < cur) h[k] = d;
-            if (0.9 * w * lv > m[k]) m[k] = 0.9 * w * lv;
-          }
-        }
-      }
       for (let j = j0; j <= j1; j++) {
         // (The lip above the face is nearly smooth: wind-packed, not scoured.)
         const z = IMP.z0 + (j + 0.5) * c, t = tx[j], a = keep[j], row = j * nx, top = 1 - 0.8 * sstep(-4.9, -5.4, z), wz = faceW(z) * top;
