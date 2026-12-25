@@ -2,13 +2,18 @@
 //
 // Everything heard is synthesised with the Web Audio API: no sample files, no music, no speech.
 //
-//   wind      looping pink noise through four independently moving bands (body, whoosh, helmet hiss,
-//             low buffeting), driven by a gust signal made of drifting slow swells, two random walks
-//             and discrete random gusts. `state.wind` lowers and darkens the whole bed.
+//   wind      the bed everything else sits on: looping pink noise through four independently moving
+//             bands (body, whoosh, air over the helmet, low buffeting), driven by a gust signal made of
+//             drifting slow swells, two random walks, discrete random gusts and, on open ground, lulls
+//             of a few seconds. `state.wind` (shelter where the walker stands, src/audio/scene.js)
+//             softens the bed by about 4.5 dB beside the buttress, its roar and its top more than its
+//             middle, and steadies it.
 //   breath    one short voice per inhale / exhale: noise through moving formant filters with its own
-//             randomly drawn envelope. Rate and depth follow `state.exertion`.
+//             randomly drawn envelope. A residual over the wind. Rate and depth follow `state.exertion`
+//             and whether the walker is stepping.
 //   contacts  footsteps, axe, scrapes, rustle and clinks are rendered sample by sample in JS at the moment
-//             of the event (a few hundred random grains each, so no two are alike) and played once.
+//             of the event (a few hundred random grains each, so no two are alike) and played once:
+//             one sound per contact event.
 //
 // Usage:
 //   const audio = new AudioEngine();
@@ -18,22 +23,33 @@
 //
 // state:
 //   wind      0..1  exposure: 1 on the open crest, about 0.3 in the lee of the buttress
-//   exertion  0..1  breathing rate and depth: about 16 breaths/min near 0.12, 34 at 1
+//   exertion  0..1  breathing rate and depth: about 16 breaths/min standing near 0.12, one breath
+//                   every 2.5 s once walking or above about 0.4
 //   sliding   0..1  normalised speed of the body sliding on snow
 //   tense     0..1  arm stretched on the planted axe: occasional creaks above about 0.55
 //   fade      0..1  screen fade to black; the whole mix follows it down
 //   moving    bool  a step is in progress: faint movement of clothing
 //
 // events:
-//   { type: 'foot', side: -1|1, comp: 0..1, rock: 0..1, len: metres, kick?: bool }
+//   { type: 'foot', side: -1|1, comp: 0..1, rock: 0..1, len: metres, kick?: bool, y?: metres }
+//       (y, the height of the print, tells a step up a bank from one on the flat)
 //   { type: 'axePlant', depth: metres }   { type: 'axeWithdraw' }   { type: 'scrape', intensity: 0..1 }
 //   { type: 'strain' }   { type: 'slip' }   { type: 'arrest', speed: m/s }   { type: 'fall' }
 //   { type: 'recovered' }   { type: 'reset' }   { type: 'complete' }
 //
-// Measured by tools/audio-test.mjs; audio-test.html is a bench for listening to each part.
+// Measured by tools/audio-test.mjs (scripted scenes) and tools/audio-pass.mjs (the reference pass
+// against the film's soundtrack); audio-test.html is a bench for listening to each part.
+
+export { audioState } from './scene.js';
 
 const TAU = Math.PI * 2;
-const rnd = Math.random;
+// Every random draw in this file goes through rnd(). The game uses Math.random, so no two runs sound
+// alike; `new AudioEngine({ seed })` swaps in a seeded generator so that an offline render can be
+// repeated sample for sample (tools/audio-pass.mjs).
+let rnd = Math.random;
+function seeded(a) {   // mulberry32
+  return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
 const rr = (a, b) => a + (b - a) * rnd();
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -49,15 +65,19 @@ const setQ = (node, q) => { node.Q.value = node.type === 'lowpass' || node.type 
 // Mix constants (calibrated by offline renders against the film's soundtrack levels).
 
 const NOISE_RMS = 0.25;      // level every looping noise buffer is normalised to
+const WIND_LEE = 0.3;        // state.wind in the lee of the buttress (src/audio/scene.js)
+const LULL_DB = 5.2;         // how far the bed drops in a typical lull on open ground
+// Breathing rate, breaths per minute before pauses: rest + gain * (1 - exp(-(drive - 0.12) / knee)).
+const BREATH = { rest: 15.6, gain: 9.6, knee: 0.17, walk: 0.34 };
 const CONTROL_DT = 1 / 30;   // how often slow parameters are pushed to the audio thread
 const LOOKAHEAD = 0.16;      // breath scheduling horizon, seconds
 const MAX_VOICES = 28;
 
 const LEVEL = {
   master: 1.0,
-  wind: 0.82, breath: 1.6, foley: 1.0, slide: 1.0,
-  body: 0.43, whoosh: 0.1, hiss: 0.19, buffet: 0.19,
-  foot: 1.3, rustle: 0.4, clink: 0.5, axe: 0.9, scrape: 0.8, creak: 0.3, thud: 0.8,
+  wind: 0.82, breath: 0.7, foley: 1.0, slide: 1.0,
+  body: 0.84, whoosh: 0.2, hiss: 0.44, buffet: 0.185,
+  foot: 1.3, rustle: 0.2, clink: 0.5, skate: 0.42, axe: 1.0, scrape: 0.8, creak: 0.3, thud: 0.8,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -96,9 +116,11 @@ class ContactSynth {
     this.out.fill(0, 0, this.n + 256);
   }
 
-  // Short fade at the tail, soft ceiling on the peak. Returns the sample count.
+  // Half a millisecond of fade-in (no voice starts on a step in the waveform), a short fade at the
+  // tail, a soft ceiling on the peak. Returns the sample count.
   finish(gain = 1, ceiling = 0.95) {
-    const out = this.out, n = this.n, f = Math.min(n, Math.floor(this.sr * 0.004));
+    const out = this.out, n = this.n, f = Math.min(n, Math.floor(this.sr * 0.004)), h = Math.min(n, Math.floor(this.sr * 0.0005));
+    for (let i = 0; i < h; i++) out[i] *= 0.5 - 0.5 * Math.cos((Math.PI * i) / h);
     for (let i = 0; i < f; i++) out[n - 1 - i] *= i / f;
     let pk = 0;
     for (let i = 0; i < n; i++) { const a = out[i] < 0 ? -out[i] : out[i]; if (a > pk) pk = a; }
@@ -217,47 +239,55 @@ class ContactSynth {
 
   // --- composite sounds -------------------------------------------------------------------
 
-  // Crampon set-down. comp 0 = fresh firm snow (full crunch, crumbling tail), 1 = an existing
-  // compacted print (short, squeaky, quieter). rock > 0.5 adds steel-on-rock ticks.
+  // Crampon set-down: one crunch and a soft tail.
+  //   comp   0 = fresh firm snow (full crunch, crumbling tail), 1 = an existing compacted print
+  //          (short, squeaky, quieter)
+  //   rock   > 0.5 adds steel-on-rock ticks
+  //   rise   metres this foot lands above the last footfall: stepping up a bank the points are driven in
+  //   pack   0..1, wind-packed surface (open ground): the points go in with a dull, rounder crunch,
+  //          no sharp edge to it, quieter
+  //   kick   a kicked step
+  // The crunch is one envelope (a few ms up, then down through `main`) carried by band noise with a
+  // fine crackle of many small grains riding on it; nothing in it has an onset of its own.
   foot(o) {
     const comp = clamp01(num(o.comp, 0.3)), rock = clamp01(num(o.rock, 0)), kick = !!o.kick;
-    const len = clamp(num(o.len, 0.5), 0, 1.2);
+    const len = clamp(num(o.len, 0.5), 0, 1.2), rise = clamp01(num(o.rise, 0) / 0.3);
+    const pack = clamp01(num(o.pack, 0)) * (1 - rise);   // a step kicked up a bank goes into softer snow, wind or no wind
     const snow = 1 - 0.7 * smooth(0.35, 0.95, rock);
-    const e = (kick ? 1.75 : 0.8 + 0.38 * Math.min(1, len / 0.7)) * lerp(1, 0.58, comp) * rr(0.86, 1.1);
-    const main = lerp(0.155, 0.082, comp) * rr(0.88, 1.12) * (kick ? 0.85 : 1);
-    const tail = lerp(0.15, 0.02, comp) * rr(0.7, 1.3);
-    this.begin(main + tail + 0.13);
+    // No two steps land alike: about +-2 dB from step to step.
+    const e = (kick ? 1.75 : 0.8 + 0.38 * Math.min(1, len / 0.7)) * lerp(1, 0.58, comp) * (1 + 0.4 * rise) * (1 - 0.3 * pack) * Math.exp(0.23 * clamp(gauss(), -1.8, 1.8));
+    const main = lerp(0.155, 0.085, comp) * rr(0.88, 1.12) * (kick ? 0.85 : 1) * (1 + 0.3 * pack);
+    const tail = lerp(0.24, 0.13, comp) * rr(0.8, 1.25);
+    this.begin(main + tail + 0.06);
     const es = e * snow;
 
-    // Points biting through the crust.
-    this.grains({ t0: 0, dur: rr(0.008, 0.014), n: kick ? 20 : 12, fLo: 2200, fHi: 7600, tauLo: 0.00025, tauHi: 0.0009, amp: 0.5 * es * (1 - 0.45 * comp) });
-    // The crunch: grain density and strength fall away through the set-down.
-    this.grains({
-      t0: 0.004, dur: main, n: Math.round(lerp(120, 46, comp) * rr(0.85, 1.15)), skew: 1.5,
-      fLo: lerp(1100, 1700, comp), fHi: lerp(6600, 5200, comp), tilt: 1.35, tauLo: 0.0003, tauHi: lerp(0.0022, 0.0011, comp),
-      amp: 0.42 * es, env: (u) => Math.pow(1 - u, 1.2) * Math.min(1, 0.35 + u * 14),
-    });
-    // Compaction noise under the sole.
+    // Compaction under the sole: the body of the crunch.
     this.noiseBurst({
-      t0: 0.002, dur: main * 1.1, amp: 1.5 * es, atk: 0.005, curve: 2.2, rough: 0.8, roughHz: rr(500, 1100),
-      f: lerp(2100, 2900, comp) * rr(0.85, 1.15), q: lerp(0.8, 1.3, comp),
+      t0: 0, dur: main * 1.15, amp: 1.8 * es * (1 - 0.18 * pack), atk: lerp(0.004, 0.016, pack), curve: lerp(2, 1.4, pack), rough: lerp(0.5, 0.35, pack), roughHz: rr(500, 1100),
+      f: lerp(1700, 2300, comp) * rr(0.85, 1.15), q: lerp(0.7, 1.1, comp),
     });
-    // Weight rolling forward onto the front points.
-    if (!kick && rnd() < 0.75) {
-      const t2 = main * rr(0.55, 0.9), d2 = rr(0.03, 0.06), k2 = rr(0.3, 0.7) * (1 - 0.5 * comp);
-      this.grains({ t0: t2, dur: d2, n: Math.round(26 * k2 + 6), skew: 1.3, fLo: 1300, fHi: 6200, tauLo: 0.0003, tauHi: 0.0016, amp: 0.4 * es * k2, env: (u) => 1 - 0.7 * u });
-      this.noiseBurst({ t0: t2, dur: d2 * 1.3, amp: 1.1 * es * k2, atk: 0.004, curve: 2, rough: 0.8, roughHz: rr(600, 1200), f: rr(2300, 3300), q: 0.9 });
-    }
-    // Loose crust crumbling into the print afterwards.
-    const nTail = Math.round(lerp(36, 3, comp) * rr(0.6, 1.3));
-    if (nTail > 0) this.grains({ t0: main * 0.7, dur: tail + main * 0.3, n: nTail, skew: 1.3, fLo: 1300, fHi: 5600, tauLo: 0.0004, tauHi: 0.002, amp: 0.2 * es, env: (u) => 1 - 0.8 * u });
+    // The brighter edge of it, gone sooner.
+    this.noiseBurst({ t0: 0.001, dur: main * 0.8, amp: 0.66 * es * (1 - 0.3 * comp) * (1 - 0.45 * pack), atk: lerp(0.003, 0.012, pack), curve: 2.6, rough: 0.6, roughHz: rr(700, 1500), f: rr(3500, 5000), q: 0.8 });
+    // Micro-fractures: many and small, strongest just after the points bite, thinning out with the crunch.
+    this.grains({
+      t0: 0.002, dur: main, n: Math.round(lerp(260, 120, comp) * rr(0.85, 1.15) * (kick ? 1.3 : 1)), skew: 1.6,
+      fLo: lerp(1000, 1500, comp), fHi: lerp(6200, 4800, comp) * (1 - 0.2 * pack), tilt: 1.5, tauLo: 0.0003, tauHi: lerp(0.002, 0.001, comp),
+      amp: 0.2 * es * (1 - 0.4 * pack), env: (u) => Math.pow(1 - u, 1.3) * Math.min(1, 0.2 + u * lerp(20, 7, pack)),
+    });
+    // Soft tail: the snow settling under the weight, loose crust crumbling into a fresh print.
+    this.noiseBurst({
+      t0: main * 0.5, dur: tail + main * 0.5, amp: 0.34 * es * lerp(1, 0.75, comp), rough: 0.3, roughHz: rr(250, 600),
+      env: (u) => (u < 0.2 ? 0.5 - 0.5 * Math.cos((Math.PI * u) / 0.2) : Math.pow(1 - (u - 0.2) / 0.8, 2.2)), f: rr(1600, 2500), q: 0.6,
+    });
+    const nTail = Math.round(lerp(40, 5, comp) * rr(0.6, 1.3));
+    this.grains({ t0: main * 0.6, dur: tail + main * 0.3, n: nTail, skew: 1.3, fLo: 1300, fHi: 5200, tauLo: 0.0004, tauHi: 0.002, amp: 0.09 * es, env: (u) => 1 - 0.8 * u });
     // Packed snow squeaks under load.
     if (comp > 0.3) {
       const f0 = rr(1700, 2600);
-      this.squeak({ t0: rr(0.01, 0.03), dur: rr(0.04, 0.08), f0, f1: f0 * rr(1.05, 1.3), rate: rr(230, 420), rate1: rr(260, 520), jitter: 0.22, q: rr(6, 11), amp: 0.55 * es * smooth(0.3, 1, comp) });
+      this.squeak({ t0: rr(0.008, 0.025), dur: rr(0.04, 0.08), f0, f1: f0 * rr(1.05, 1.3), rate: rr(230, 420), rate1: rr(260, 520), jitter: 0.22, q: rr(6, 11), amp: 0.5 * es * smooth(0.3, 1, comp) * (1 - 0.3 * pack) });
     }
-    this.filt('hp', 850, 0.7);
-    this.filt('lp', 7000, 0.7);
+    this.filt('hp', 750, 0.7);
+    this.filt('lp', lerp(6500, 4300, pack), 0.7);
 
     // Body of the step: dull and short, the snow is hard.
     const body = e * (0.55 + 0.45 * (1 - comp)) * (kick ? 1.5 : 1);
@@ -272,15 +302,46 @@ class ContactSynth {
     return this.finish(0.42);
   }
 
-  // Shell fabric moving: soft bumps of high, slightly gritty noise.
-  rustle(k = 1, dur = rr(0.05, 0.11)) {
+  // Crampon points skating a hand's breadth over hard crust as the foot comes down: a short gritty
+  // rasp with a faint ring of the frame in it. No impact of its own; it belongs to the footfall.
+  skate(k = 0.5) {
+    const sr = this.sr, out = this.out, tmp = this.tmp;
+    const dur = rr(0.05, 0.11) * (0.8 + 0.4 * k), ring = rr(0.03, 0.06);
+    this.begin(dur + ring + 0.02);
+    const N = this.n, len = Math.min(N, Math.floor(dur * sr)), chat = rr(140, 320);
+    let m0 = 0, m1 = rnd(), mp = 0;
+    for (let i = 0; i < N; i++) {
+      if (i >= len) { tmp[i] = 0; continue; }
+      const u = i / len;
+      mp += (chat / sr) * (0.5 + m1);
+      if (mp >= 1) { mp -= 1; m0 = m1; m1 = Math.pow(rnd(), 2) * 1.8; }
+      tmp[i] = (rnd() * 2 - 1) * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.7)), 1.2) * (0.2 + 0.8 * (m0 + (m1 - m0) * mp));
+    }
+    for (let i = 0; i < N; i++) out[i] = tmp[i] * 0.5;
+    this.filt('hp', 2200, 0.7);
+    const base = rr(2300, 3100), ratios = [1, rr(1.5, 1.75), rr(2.3, 2.7)];
+    for (let m = 0; m < ratios.length; m++) {
+      const f = base * ratios[m];
+      if (f > sr * 0.45) continue;
+      const w = (TAU * f) / sr, r = Math.exp(-1 / ((ring * rr(0.2, 0.4) / (1 + m * 0.5)) * sr));
+      const c1 = 2 * r * Math.cos(w), c2 = r * r, g = 2 * Math.sin(w) * Math.sqrt(1 - r) * (0.6 / (1 + m * 0.4));
+      let y1 = 0, y2 = 0;
+      for (let i = 0; i < N; i++) { const y = tmp[i] + c1 * y1 - c2 * y2; y2 = y1; y1 = y; out[i] += y * g; }
+    }
+    this.filt('hp', 1400, 0.7);
+    this.filt('lp', 8000, 0.7);
+    return this.finish(0.3 * (0.5 + 0.5 * k));
+  }
+
+  // Shell fabric moving: soft swells of high, slightly gritty noise. Nothing in it starts abruptly.
+  rustle(k = 1, dur = rr(0.12, 0.22)) {
     this.begin(dur + 0.02);
     const bumps = 1 + (rnd() < 0.7 ? 1 : 0) + (rnd() < 0.3 ? 1 : 0);
     for (let b = 0; b < bumps; b++) {
-      const d = dur * rr(0.4, 0.75), t0 = (dur - d) * rnd();
+      const d = dur * rr(0.45, 0.8), t0 = (dur - d) * rnd();
       this.noiseBurst({
-        t0, dur: d, amp: k * rr(0.5, 1), rough: rr(0.35, 0.7), roughHz: rr(1400, 3200),
-        env: (u) => Math.pow(Math.sin(Math.PI * u), 1.4), f: rr(3400, 5200), q: 0.45, hp: 2000, lp: 9000,
+        t0, dur: d, amp: k * rr(0.5, 1), rough: rr(0.3, 0.6), roughHz: rr(900, 2200),
+        env: (u) => Math.pow(Math.sin(Math.PI * u), 1.6), f: rr(2200, 3800), q: 0.45, hp: 1400, lp: 7000,
       });
     }
     return this.finish(0.6);
@@ -296,18 +357,21 @@ class ContactSynth {
     return this.finish(0.5);
   }
 
-  // Spike driven into firm snow: "tchk", then the snow grips the shaft with a tiny squeak.
+  // Spike driven into firm snow: "tchk", then the snow grips the shaft with a tiny squeak. A shallow
+  // plant (the axe used as a cane) is a light tap; pack as for foot().
   axePlant(o) {
-    const d = clamp01(num(o.depth, 0.1) / 0.22);
-    const e = (0.55 + 0.6 * d) * rr(0.9, 1.1);
+    const d = clamp01(num(o.depth, 0.1) / 0.22), pack = clamp01(num(o.pack, 0));
+    const e = (0.26 + 0.95 * d) * rr(0.9, 1.1) * (1 - 0.2 * pack);
     const ch = 0.03 + 0.04 * d, sq = rr(0.07, 0.12);
     this.begin(sq + 0.13);
     this.noiseBurst({ t0: 0, dur: 0.004, amp: 1.4 * e, atk: 0.0002, curve: 1.5, f: 5200, q: 0.5 });
     this.grains({ t0: 0, dur: 0.006, n: 10, fLo: 2800, fHi: 8500, tauLo: 0.0002, tauHi: 0.0007, amp: 0.55 * e });
     this.grains({ t0: 0.003, dur: ch, n: Math.round(40 + 50 * d), skew: 1.4, fLo: 1900, fHi: 7600, tauLo: 0.00025, tauHi: 0.0011, amp: 0.4 * e, env: (u) => 1 - 0.85 * u });
     this.noiseBurst({ t0: 0.002, dur: ch * 1.25, amp: 1.5 * e, atk: 0.002, curve: 2.5, rough: 0.7, roughHz: 1400, f: rr(3300, 4300), q: 0.7 });
-    this.filt('hp', 1200, 0.7);
-    this.filt('lp', 7500, 0.7);
+    // The snow giving way round the shaft: the lower, fuller part of the "tchk".
+    this.noiseBurst({ t0: 0.001, dur: ch * 1.6, amp: 1.9 * e, atk: 0.003, curve: 2.2, rough: 0.5, roughHz: rr(600, 1100), f: rr(1500, 2200), q: 0.8 });
+    this.filt('hp', 900, 0.7);
+    this.filt('lp', lerp(7500, 5000, pack), 0.7);
     this.thump({ t0: 0.002, f0: lerp(330, 260, d), f1: lerp(170, 120, d), sweep: 0.012, tau: 0.012 + 0.012 * d, amp: 0.32 * e * (0.5 + 0.5 * d) });
     this.partials({ t0: 0.001, amp: 0.035 * e, freqs: [rr(2900, 3400), rr(4700, 5600), rr(7000, 8200)], taus: [0.035, 0.022, 0.012], amps: [1, 0.6, 0.4] });
     const f0 = rr(1900, 2700);
@@ -315,14 +379,15 @@ class ContactSynth {
     return this.finish(0.42);
   }
 
-  // Shaft drawn back out: a short soft squeak and a breath of loose snow.
-  axeWithdraw() {
-    const d = rr(0.06, 0.11);
+  // Shaft drawn back out: a short soft squeak and a breath of loose snow. k: how deep it sat, 0..1.
+  axeWithdraw(k = 0.6, pack = 0) {
+    const d = rr(0.06, 0.11), a = 0.45 + 0.55 * clamp01(k);
     this.begin(d + 0.08);
     const f0 = rr(1500, 2200);
-    this.squeak({ t0: 0.004, dur: d, f0, f1: f0 * rr(1.15, 1.5), rate: rr(180, 300), rate1: rr(320, 520), jitter: 0.3, q: rr(4, 7), amp: 0.3 });
-    this.noiseBurst({ t0: d * 0.3, dur: d * 0.9 + 0.03, amp: 0.7, rough: 0.5, roughHz: 900, env: (u) => Math.pow(Math.sin(Math.PI * u), 1.2), f: rr(3200, 4600), q: 0.6 });
-    this.grains({ t0: d * 0.5, dur: d * 0.6, n: 7, fLo: 2000, fHi: 6000, tauLo: 0.0003, tauHi: 0.001, amp: 0.1 });
+    this.squeak({ t0: 0.004, dur: d, f0, f1: f0 * rr(1.15, 1.5), rate: rr(180, 300), rate1: rr(320, 520), jitter: 0.3, q: rr(4, 7), amp: 0.3 * a });
+    this.noiseBurst({ t0: d * 0.3, dur: d * 0.9 + 0.03, amp: 0.7 * a, rough: 0.5, roughHz: 900, env: (u) => Math.pow(Math.sin(Math.PI * u), 1.2), f: rr(3200, 4600) * (1 - 0.25 * pack), q: 0.6 });
+    this.grains({ t0: d * 0.5, dur: d * 0.6, n: 7, fLo: 2000, fHi: 6000, tauLo: 0.0003, tauHi: 0.001, amp: 0.1 * a });
+    if (pack > 0.05) this.filt('lp', lerp(9000, 5000, pack), 0.7);
     return this.finish(0.5);
   }
 
@@ -456,9 +521,11 @@ export class AudioEngine {
    * @param {number} [opts.volume=1]           master level
    * @param {object} [opts.mix]                per-bus multipliers { wind, breath, foley, slide }
    * @param {boolean} [opts.muted]
-   * @param {boolean} [opts.debug]             keep a log of scheduled breaths in `debugLog`
+   * @param {boolean} [opts.debug]             keep a log of scheduled breaths in `debugLog` and of one-shots in `debugShots`
+   * @param {number} [opts.seed]               make every random choice repeatable (offline renders only)
    */
   constructor(opts = {}) {
+    rnd = typeof opts.seed === 'number' ? seeded(opts.seed) : Math.random;
     this.ctx = opts.context || null;
     this._ownCtx = false;
     this._offline = false;
@@ -470,6 +537,8 @@ export class AudioEngine {
     this._mix = Object.assign({ wind: 1, breath: 1, foley: 1, slide: 1 }, opts.mix);
     this._state = { wind: 1, exertion: 0.12, sliding: 0, tense: 0, fade: 0, moving: false };
     this.debugLog = opts.debug ? [] : null;
+    this.debugShots = opts.debug ? [] : null;   // every one-shot voice: { kind, t, dur, gain, pan }
+    this.debugLulls = opts.debug ? [] : null;   // every lull of the wind: { t, fall, hold, rise, depth }
     this._warned = false;
     this._voices = 0;
     this._acc = 0;
@@ -552,23 +621,34 @@ export class AudioEngine {
     const s = this._state, k = (tau) => 1 - Math.exp(-dt / tau);
 
     // Smoothed game state.
-    this._wExp += (s.wind - this._wExp) * k(0.55);
+    this._wExp += (s.wind - this._wExp) * k(0.3);
     const exT = now < this._settleUntil ? Math.min(s.exertion, 0.06) : s.exertion;
     this._ex += (exT - this._ex) * k(exT > this._ex ? 1.6 : 3.2);
     this._slide += (s.sliding - this._slide) * k(0.07);
     this._move += ((s.moving ? 1 : 0) - this._move) * k(0.14);
+    // Walking: a step in progress or a footfall in the last second or so. Comes on within a couple of
+    // breaths, wears off over several once the walker stands still.
+    const walking = s.moving || now - this._stepT < 1.3;
+    this._act += ((walking ? 1 : 0) - this._act) * k(walking ? 1.2 : 6);
 
     // --- wind ---
-    const w = this._wExp, g = this._gust(dt);
-    const amp = w, dark = 0.3 + 0.7 * w;
+    // w: 1 on the open crest, 0.3 in the lee of the buttress, 0 still air. Each part of the bed falls
+    // off with it at its own rate (the low buffeting and the hiss most, the body least), which is
+    // what "softer beside the rock" measures as in the film: about 4.5 dB in level, and darker.
+    // In shelter the gusts and lulls are also shallower: what arrives there has come round a corner.
+    const w = this._wExp, open = clamp01((w - WIND_LEE) / (1 - WIND_LEE)), G = this._g;
+    const depth = 0.3 + 0.7 * open;
+    // In a lull the whole bed sinks and holds steadier; its tone is left alone, bar the top (below).
+    const g = 0.5 + (this._gust(dt, w) - 0.5) * depth * 0.85 * (1 - 0.5 * G.down);
+    const lull = Math.pow(10, (-LULL_DB * G.down * depth) / 20);   // G.down: 0 normally, towards 1 in a lull
     const P = this._wind, T = 0.11;
-    P.bodyG.gain.setTargetAtTime(LEVEL.body * (0.42 + 0.58 * g) * amp, now, T);
-    P.bodyLP.frequency.setTargetAtTime((420 + 900 * g) * dark, now, T);
-    P.whG.gain.setTargetAtTime(LEVEL.whoosh * Math.pow(g, 1.6) * amp, now, T);
-    P.whBP.frequency.setTargetAtTime((300 + 380 * g) * (0.55 + 0.45 * w), now, T);
-    P.hsG.gain.setTargetAtTime(LEVEL.hiss * Math.pow(g, 1.7) * Math.pow(w, 2.2), now, T);
-    P.bfG.gain.setTargetAtTime(LEVEL.buffet * (0.3 + 0.7 * Math.pow(g, 1.5)) * Math.pow(w, 1.4), now, T);
-    const G = this._g;
+    P.bodyG.gain.setTargetAtTime(LEVEL.body * (0.5 + 0.5 * g) * Math.pow(w, 0.47) * lull, now, T);
+    P.bodyLP.frequency.setTargetAtTime((520 + 700 * g) * (1.1 - 0.1 * open), now, T);
+    P.whG.gain.setTargetAtTime(LEVEL.whoosh * Math.pow(g, 1.6) * Math.pow(w, 0.1) * lull, now, T);
+    P.whBP.frequency.setTargetAtTime((300 + 380 * g) * (0.95 + 0.05 * open), now, T);
+    P.hsG.gain.setTargetAtTime(LEVEL.hiss * (0.4 + 0.6 * g) * Math.pow(w, 0.3) * Math.pow(lull, 1.5), now, T);
+    P.tilt.gain.setTargetAtTime(-11 + 5 * open, now, T);            // the air is duller in shelter
+    P.bfG.gain.setTargetAtTime(LEVEL.buffet * (0.3 + 0.7 * Math.pow(g, 1.5)) * Math.pow(w, 0.6) * lull, now, T);
     G.pan += -G.pan * dt / 2.5 + 0.22 * Math.sqrt(dt) * gauss();
     P.pan.pan.setTargetAtTime(clamp(G.pan, -0.45, 0.45), now, 0.3);
 
@@ -599,14 +679,17 @@ export class AudioEngine {
     // --- arm at full stretch: the occasional creak of fabric and webbing ---
     if (s.tense > 0.55 && now >= this._nextCreak && !this._fallen) {
       this._nextCreak = now + rr(0.9, 2.6) / s.tense;
-      this._shot(this._synth.creak(), now + 0.01, LEVEL.creak * rr(0.35, 0.7) * s.tense, rr(0.05, 0.4));
+      this._shot(this._synth.creak(), now + 0.01, LEVEL.creak * rr(0.35, 0.7) * s.tense, rr(0.05, 0.4), 'creak');
     }
 
     this._breathTick(now);
   }
 
   // Gust strength, roughly 0.06..1.5 with a mean near 0.5. Never periodic.
-  _gust(dt) {
+  // Every so often the wind drops away for a few seconds and then gusts back: a lull. The clock
+  // that brings the next one only runs while the listener is out in the wind (`w` near 1), so the
+  // first comes some seconds after stepping out of shelter, wherever and whenever that happens.
+  _gust(dt, w = 1) {
     const G = this._g;
     G.t += dt;
     const t = G.t, p = G.p, sq = Math.sqrt(dt);
@@ -616,7 +699,29 @@ export class AudioEngine {
     const s = 0.13 * Math.sin(p[0]) + 0.11 * Math.sin(p[1]) + 0.08 * Math.sin(p[2]) + 0.06 * Math.sin(p[3]);
     G.ou += (-G.ou * dt) / 1.4 + 0.19 * sq * gauss();
     G.ou2 += (-G.ou2 * dt) / 6 + 0.075 * sq * gauss();
-    if (t >= G.next) { G.amp = rr(0.2, 0.55); G.atk = rr(0.25, 0.8); G.dec = rr(0.9, 2.6); G.t0 = t; G.next = t + G.atk + rr(2.5, 9); }
+    // Lull: ease down, hold with a little life in it, come back faster than it went.
+    const L = G.lull;
+    let down = 0;
+    if (!L.on) {
+      L.clock += dt * smooth(0.45, 0.9, w);
+      if (L.clock >= L.due) {
+        L.on = true; L.t = 0; L.fall = rr(0.9, 1.8); L.hold = rr(2.2, 4.0); L.rise = rr(0.5, 1.1); L.depth = rr(0.88, 1.06); L.wob = rnd() * TAU;
+        if (this.debugLulls) this.debugLulls.push({ t: this._now(), fall: L.fall, hold: L.hold, rise: L.rise, depth: L.depth });
+      }
+    } else {
+      L.t += dt;
+      const u = L.t;
+      if (u < L.fall) down = smooth(0, L.fall, u);
+      else if (u < L.fall + L.hold) down = 1 - 0.22 * Math.pow(Math.sin(L.wob + (u - L.fall) * 1.9), 2) * Math.sin((Math.PI * (u - L.fall)) / L.hold);
+      else if (u < L.fall + L.hold + L.rise) down = 1 - smooth(0, L.rise, u - L.fall - L.hold);
+      else { L.on = false; L.clock = 0; L.due = rr(8, 26); }
+      // It gusts back: a discrete gust is due as the lull lets go.
+      if (L.on && !L.back && u >= L.fall + L.hold) { L.back = true; G.next = t; G.strong = true; }
+      if (!L.on) L.back = false;
+      down *= L.depth;
+    }
+    G.down = down;
+    if (t >= G.next) { G.amp = G.strong ? rr(0.4, 0.6) : rr(0.2, 0.55); G.strong = false; G.atk = rr(0.25, 0.8); G.dec = rr(0.9, 2.6); G.t0 = t; G.next = t + G.atk + rr(2.5, 9); }
     const gt = t - G.t0;
     let ev = 0;
     if (G.amp > 0) { const a = gt / G.atk; ev = gt < G.atk ? G.amp * a * a * (3 - 2 * a) : G.amp * Math.exp(-(gt - G.atk) / G.dec); }
@@ -637,13 +742,17 @@ export class AudioEngine {
       br.phase = q.next || 'in';
       return;
     }
-    const ex = this._ex;
+    // What drives the breathing: the simulation's exertion, and never less than a walker's while
+    // steps keep coming (the simulation's figure starts at rest and takes a while to climb).
+    const ex = Math.max(this._ex, BREATH.walk * this._act);
     if (br.phase === 'in') {
-      // Rate wanders slowly around the exertion-driven mean, and every cycle differs again.
-      br.drift += -br.drift * 0.25 + 0.035 * gauss();
-      const bpm = (14.3 + 20.2 * ex) * (1 + clamp(br.drift, -0.15, 0.15));   // about 16 /min at rest, 34 working, once pauses are counted
-      br.T = (60 / bpm) * clamp(1 + 0.13 * gauss(), 0.72, 1.4);
-      br.depth = lerp(0.74, 1, Math.pow(ex, 0.8)) * clamp(1 + 0.16 * gauss(), 0.62, 1.4) * br.boost;
+      // The rate wanders slowly around its mean, and every cycle differs again. It climbs steeply
+      // from rest to a walker's rate and levels off there: about 16 a minute standing, one breath
+      // every 2.5 s walking, a little faster worked hard (pauses counted).
+      br.drift += -br.drift * 0.25 + 0.04 * gauss();
+      const bpm = (BREATH.rest + BREATH.gain * (1 - Math.exp(-Math.max(0, ex - 0.12) / BREATH.knee))) * (1 + clamp(br.drift, -0.17, 0.17));
+      br.T = (60 / bpm) * clamp(1 + 0.15 * gauss(), 0.7, 1.45);
+      br.depth = lerp(0.74, 1, Math.pow(ex, 0.8)) * clamp(1 + 0.2 * gauss(), 0.55, 1.45) * br.boost;
       br.boost = 1;
       const di = br.T * lerp(0.3, 0.4, ex) * rr(0.86, 1.14), gap = br.T * rr(0.02, 0.07);
       this._breathVoice('in', t, di, br.depth * 0.8);
@@ -683,16 +792,16 @@ export class AudioEngine {
     };
     let curve;
     if (inh) {
-      const f1 = rr(720, 980) * (1 + 0.12 * open), f2 = rr(1500, 1950), gl = rr(1.08, 1.22);
+      const f1 = rr(620, 860) * (1 + 0.12 * open), f2 = rr(1450, 1950), gl = rr(1.08, 1.22);
       band('bandpass', f1, f1 * gl, rr(0.55, 0.85), 1);
-      band('bandpass', f2, f2 * gl, rr(0.8, 1.2), 0.13 + 0.1 * open);
-      band('bandpass', rr(3300, 4300), rr(3600, 4800), 0.6, 0.13 + 0.09 * open, env);   // air over lips and teeth
+      band('bandpass', f2, f2 * gl, rr(0.8, 1.2), 0.15 + 0.1 * open);
+      band('bandpass', rr(3300, 4300), rr(3600, 4800), 0.6, 0.2 + 0.1 * open, env);   // air over lips and teeth
       curve = breathCurve(peak, o.pk || rr(0.48, 0.68), 1.4, rr(1.0, 1.5));
     } else {
-      const f1 = rr(400, 580) * (1 + 0.25 * open), f2 = rr(950, 1300), gl = rr(0.72, 0.9);
+      const f1 = rr(380, 540) * (1 + 0.25 * open), f2 = rr(900, 1250), gl = rr(0.72, 0.9);
       band('bandpass', f1, f1 * gl, rr(0.5, 0.75), 1.15);
-      band('bandpass', f2, f2 * gl, rr(0.8, 1.2), 0.22 + 0.14 * open);
-      band('bandpass', rr(2800, 3600), rr(2300, 3000), 0.6, 0.07 + 0.08 * open, env);
+      band('bandpass', f2, f2 * gl, rr(0.8, 1.2), 0.2 + 0.12 * open);
+      band('bandpass', rr(2800, 3600), rr(2300, 3000), 0.6, 0.12 + 0.09 * open, env);
       band('lowpass', 190, 190, 0.7, 0.45);   // breath landing on the microphone
       curve = breathCurve(peak, o.pk || rr(0.12, 0.24), 0.8, o.down || rr(1.5, 2.3));
     }
@@ -726,35 +835,47 @@ export class AudioEngine {
       const now = this._now(), S = this._synth;
       switch (type) {
         case 'foot': {
+          this._stepT = now;
+          // Height gained since the last footfall (the event carries the print's position).
+          const y = num(e.y, NaN), rise = isFinite(y) && isFinite(this._footY) ? y - this._footY : 0;
+          this._footY = y;
           if (this._fallen) break;
-          const side = e.side < 0 ? -1 : e.side > 0 ? 1 : 0, rock = clamp01(num(e.rock, 0));
-          this._shot(S.foot(e), now, LEVEL.foot, side * 0.24 + rr(-0.05, 0.05));
-          this._shot(S.rustle(), now + rr(0.06, 0.12), LEVEL.rustle * rr(0.5, 1) * (e.kick ? 1.3 : 1), -side * rr(0.05, 0.3));
-          if (rnd() < 0.2 + 0.2 * rock) this._shot(S.clink(), now + rr(0.02, 0.17), LEVEL.clink * rr(0.25, 0.6), rr(-0.4, 0.4));
+          const side = e.side < 0 ? -1 : e.side > 0 ? 1 : 0, rock = clamp01(num(e.rock, 0)), comp = clamp01(num(e.comp, 0.3));
+          // Open ground is wind-packed: harder, drier snow than what has drifted into shelter.
+          const pack = clamp01((this._wExp - WIND_LEE) / (1 - WIND_LEE));
+          const pan = side * 0.24 + rr(-0.05, 0.05);
+          this._shot(S.foot({ comp, rock, len: e.len, kick: e.kick, rise, pack }), now, LEVEL.foot, pan, 'foot');
+          // On hard snow the points now and then skate before they hold. Part of the same contact.
+          if (!e.kick && rnd() < 0.04 + 0.05 * comp + 0.03 * pack + 0.2 * rock) { const k = rr(0.2, 1); this._shot(S.skate(k), now + rr(0, 0.008), LEVEL.skate, pan, 'skate'); }
+          // The jacket moves with the step: a soft swell under the tail of the crunch.
+          this._shot(S.rustle(), now + rr(0.02, 0.07), LEVEL.rustle * rr(0.5, 1) * (e.kick ? 1.3 : 1), -side * rr(0.05, 0.3), 'rustle');
           break;
         }
         case 'axePlant': {
           const pan = num(e.side, 1) * 0.22;
-          this._shot(S.axePlant(e), now, LEVEL.axe, pan);
-          this._shot(S.rustle(1, rr(0.07, 0.13)), now + rr(0.04, 0.09), LEVEL.rustle * rr(0.6, 1.1), pan * 0.6);
-          if (rnd() < 0.25) this._shot(S.clink(), now + rr(0.01, 0.06), LEVEL.clink * rr(0.2, 0.45), pan);
+          this._plantD = clamp01(num(e.depth, 0.1) / 0.2);
+          this._shot(S.axePlant({ depth: e.depth, pack: clamp01((this._wExp - WIND_LEE) / (1 - WIND_LEE)) }), now, LEVEL.axe, pan, 'axePlant');
+          this._shot(S.rustle(1, rr(0.12, 0.2)), now + rr(0.02, 0.06), LEVEL.rustle * rr(0.6, 1.1), pan * 0.6, 'rustle');
+          if (rnd() < 0.2) this._shot(S.clink(), now + rr(0.004, 0.02), LEVEL.clink * rr(0.2, 0.45), pan, 'clink');   // leash clip against the head
           break;
         }
         case 'axeWithdraw': {
           const pan = num(e.side, 1) * 0.22;
-          this._shot(S.axeWithdraw(), now, LEVEL.axe * 0.55, pan);
-          this._shot(S.rustle(1, rr(0.06, 0.12)), now + rr(0.05, 0.11), LEVEL.rustle * rr(0.5, 0.9), pan * 0.6);
+          // It comes out as it went in: a shallow plant leaves the snow almost without a sound.
+          this._shot(S.axeWithdraw(this._plantD, clamp01((this._wExp - WIND_LEE) / (1 - WIND_LEE))), now, LEVEL.axe * 0.55, pan, 'axeWithdraw');
+          this._plantD = 0.6;
+          this._shot(S.rustle(1, rr(0.1, 0.18)), now + rr(0.03, 0.08), LEVEL.rustle * rr(0.5, 0.9), pan * 0.6, 'rustle');
           break;
         }
         case 'scrape':
-          this._shot(S.scrape(e), now, LEVEL.scrape, rr(-0.1, 0.3));
+          this._shot(S.scrape(e), now, LEVEL.scrape, rr(-0.1, 0.3), 'scrape');
           break;
         case 'strain':
-          this._shot(S.creak(), now, LEVEL.creak, rr(0.1, 0.4));
+          this._shot(S.creak(), now, LEVEL.creak, rr(0.1, 0.4), 'creak');
           break;
         case 'slip': {
-          this._shot(S.scrabble(), now, LEVEL.foot * 0.9, rr(-0.2, 0.2));
-          this._shot(S.rustle(1.2, rr(0.12, 0.2)), now + 0.03, LEVEL.rustle * 1.6, 0);
+          this._shot(S.scrabble(), now, LEVEL.foot * 0.9, rr(-0.2, 0.2), 'scrabble');
+          this._shot(S.rustle(1.2, rr(0.12, 0.2)), now + 0.03, LEVEL.rustle * 1.6, 0, 'rustle');
           const d = rr(0.2, 0.27);
           this._breathCut(now);
           this._breathVoice('in', now + 0.02, d, 1.15, { open: 1, pk: rr(0.25, 0.4) });
@@ -765,9 +886,9 @@ export class AudioEngine {
         }
         case 'arrest': {
           const s = 1 - Math.exp(-Math.max(0, num(e.speed, 3)) / 3);
-          this._shot(S.thud(s), now, LEVEL.thud * (0.6 + 0.4 * s), 0);
-          this._shot(S.axePlant({ depth: 0.2 }), now + 0.005, LEVEL.axe * (0.7 + 0.3 * s), 0.2);
-          this._shot(S.rustle(1.3, rr(0.12, 0.2)), now + 0.04, LEVEL.rustle * 1.6, 0);
+          this._shot(S.thud(s), now, LEVEL.thud * (0.6 + 0.4 * s), 0, 'thud');
+          this._shot(S.axePlant({ depth: 0.2 }), now + 0.005, LEVEL.axe * (0.7 + 0.3 * s), 0.2, 'axePlant');
+          this._shot(S.rustle(1.3, rr(0.12, 0.2)), now + 0.04, LEVEL.rustle * 1.6, 0, 'rustle');
           const d = rr(0.26, 0.36);
           this._breathCut(now);
           this._breathVoice('ex', now + rr(0.03, 0.06), d, 1.1 + 0.4 * s, { open: 1, pk: rr(0.07, 0.12), down: rr(1.3, 1.8) });
@@ -795,7 +916,7 @@ export class AudioEngine {
     this._fallen = true;
     this._fallT = now;
     const ctx = this.ctx, P = this._wind;
-    P.fx.gain.setTargetAtTime(3.2, now, 0.06);
+    P.fx.gain.setTargetAtTime(4.6, now, 0.06);   // the bed is some 5 dB up on what it was: the swell has to clear it
     this._fxDuck.gain.setTargetAtTime(0, now, 0.11);
     // Air rushing past: a rising band of noise on top of the swell.
     const dur = 0.7, src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
@@ -803,7 +924,7 @@ export class AudioEngine {
     bp.type = 'bandpass'; setQ(bp, 0.9);
     bp.frequency.setValueAtTime(650, now); bp.frequency.exponentialRampToValueAtTime(2600, now + 0.3);
     g.gain.value = 0;
-    g.gain.setValueCurveAtTime(breathCurve(0.9, 0.22, 1.2, 1.6, 32), now, dur);
+    g.gain.setValueCurveAtTime(breathCurve(1.35, 0.22, 1.2, 1.6, 32), now, dur);
     src.connect(bp); bp.connect(g); g.connect(this._windBus);
     src.start(now, rnd() * 2); src.stop(now + dur + 0.02);
     src.onended = () => { src.disconnect(); bp.disconnect(); g.disconnect(); };
@@ -827,7 +948,7 @@ export class AudioEngine {
       br.phase = 'in';
       br.boost = 1;
     }
-    if (full) this._settleUntil = -1;
+    if (full) { this._settleUntil = -1; this._footY = NaN; }
   }
 
   // The traverse is done: whatever breath is in progress finishes, then one long exhale and the
@@ -844,7 +965,7 @@ export class AudioEngine {
   }
 
   // Play the scratch buffer the synth just rendered.
-  _shot(n, t, gain, pan) {
+  _shot(n, t, gain, pan, kind) {
     if (this._voices >= MAX_VOICES) return;
     const ctx = this.ctx, sr = ctx.sampleRate;
     const buf = this._acquire(n, t + n / sr + 0.1);
@@ -859,6 +980,7 @@ export class AudioEngine {
     this._voices++;
     src.onended = () => { this._voices--; src.disconnect(); g.disconnect(); if (p) p.disconnect(); };
     src.start(Math.max(t, 0), 0, n / sr);
+    if (this.debugShots) this.debugShots.push({ kind, t: Math.max(t, 0), dur: n / sr, gain, pan: pan || 0 });
   }
 
   // Scratch AudioBuffers are recycled once the voice that used them has finished.
@@ -939,13 +1061,16 @@ export class AudioEngine {
     const windMix = gain(1);
     P.bodyLP = filt('lowpass', 1100, 0.5);
     P.bodyG = gain(0);
-    chain(wsrc, filt('highpass', 85, 0.6), P.bodyLP, P.bodyG, windMix);
+    chain(wsrc, filt('highpass', 88, 0.6), P.bodyLP, P.bodyG, windMix);
     P.whBP = filt('bandpass', 620, 1.1);
     P.whG = gain(0);
     chain(wsrc, P.whBP, P.whG, windMix);
-    // Hiss over the helmet: each ear flickers on its own.
+    // Air over the helmet and past the microphone: the broad upper part of the bed, falling about
+    // 3 dB an octave above 1 kHz. Each ear flickers on its own.
     P.hsG = gain(0);
-    const hs = chain(wsrc, filt('highpass', 1000, 0.6), filt('lowpass', 6500, 0.6));
+    const tilt = (P.tilt = filt('highshelf', 2400, 0.7));
+    tilt.gain.value = -6;
+    const hs = chain(wsrc, filt('highpass', 600, 0.5), tilt, filt('lowpass', 12000, 0.5));
     if (ctx.createChannelSplitter && ctx.createChannelMerger) {
       const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
       hs.connect(split);
@@ -991,10 +1116,12 @@ export class AudioEngine {
     this._ex = this._state.exertion;
     this._slide = 0; this._slideOn = false;
     this._move = 0; this._moveSent = 0;
+    this._act = 0; this._stepT = -10; this._footY = NaN; this._plantD = 0.6;
     this._settleUntil = -1; this._fallen = false; this._fallT = -1;
     this._nextCreak = 0;
-    this._g = { t: rnd() * 100, p: [rnd() * TAU, rnd() * TAU, rnd() * TAU, rnd() * TAU], ou: 0, ou2: 0, pan: 0, amp: 0, atk: 1, dec: 1, t0: 0, next: 0 };
+    this._g = { t: rnd() * 100, p: [rnd() * TAU, rnd() * TAU, rnd() * TAU, rnd() * TAU], ou: 0, ou2: 0, pan: 0, amp: 0, atk: 1, dec: 1, t0: 0, next: 0, down: 0, strong: false };
     this._g.next = this._g.t + rr(1, 5);
+    this._g.lull = { on: false, back: false, clock: 0, due: rr(6.5, 11), t: 0, fall: 1, hold: 2, rise: 1, depth: 0.75, wob: 0 };
     this._br = { nextT: this._now() + rr(0.3, 0.8), phase: 'in', T: 3.6, depth: 0.4, used: 0, boost: 1, drift: 0, cur: null, queue: [], hold: false };
     this._built = true;
     this._control(this._now(), CONTROL_DT);

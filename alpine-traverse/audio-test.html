@@ -177,7 +177,33 @@ window.renderOffline = async ({ script = 'full', mix, manual = false, sampleRate
   const buf = await ctx.startRendering();
   return {
     sampleRate, length: buf.length, renderMs: performance.now() - t0, maxVoices, running: eng.running,
-    events: ev.map((x) => ({ t: x.t, ...x.e })), breaths: eng.debugLog,
+    events: ev.map((x) => ({ t: x.t, ...x.e })), breaths: eng.debugLog, lulls: eng.debugLulls,
+    L: b64(buf.getChannelData(0)), R: b64(buf.getChannelData(1)),
+  };
+};
+
+// A recorded timeline instead of a script (used by tools/audio-pass.mjs for the reference pass):
+// frames[k] = { e: [events raised in the simulation up to k * step], s: state for update() }.
+// With a seed the render repeats sample for sample.
+window.renderTimeline = async ({ dur, step = 1 / 60, frames, seed, mix, sampleRate = 44100, volume = 1 }) => {
+  const ctx = new OfflineAudioContext(2, Math.ceil(dur * sampleRate), sampleRate);
+  const eng = new AudioEngine({ context: ctx, mix, volume, seed, debug: true });
+  await eng.start();
+  const events = [];
+  let maxVoices = 0;
+  const tick = (k) => {
+    const f = frames[k];
+    if (!f) return;
+    for (const e of f.e) { eng.event(e); events.push({ t: ctx.currentTime, ...e }); }
+    eng.update(step, f.s);
+    maxVoices = Math.max(maxVoices, eng.activeVoices);
+  };
+  for (let k = 1; k * step < dur; k++) ctx.suspend(k * step).then(() => { tick(k); ctx.resume(); });
+  tick(0);
+  const t0 = performance.now();
+  const buf = await ctx.startRendering();
+  return {
+    sampleRate, length: buf.length, renderMs: performance.now() - t0, maxVoices, events, breaths: eng.debugLog, shots: eng.debugShots, lulls: eng.debugLulls,
     L: b64(buf.getChannelData(0)), R: b64(buf.getChannelData(1)),
   };
 };
