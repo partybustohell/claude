@@ -92,7 +92,7 @@ const FAR_PLANTS = [[0.36, 0.95], [0.36, 0.80], [0.36, 0.72], [0.36, 0.64], [0.3
 const HEAD_TAU = 0.5, HEAD_PULL = 1.5, HEAD_GIVE = [0.02, 0.02], HEAD_LEASH = 0.1, HEAD_HOLD = 0.3;
 // The head is never quite level: a slow irregular roll (rad at full size, about 0.3-0.6 Hz) from the
 // world's seeded noise, most of it held back while walking straight with the eyes on the footing.
-const ROLL_WANDER = 0.036, ROLL_FOOTING = 0.65;
+const ROLL_WANDER = 0.028, ROLL_FOOTING = 0.65;
 const NEAR_PLANTS = [[0.40, 0.58], [0.42, 0.50], [0.42, 0.44], [0.4, 0.36], [0.36, 0.32], [0.33, 0.3], [0.3, 0.2], [0.36, 0.1], [0.28, 0.42], [0.25, 0.05], [0.22, -0.08]];
 
 export class Player {
